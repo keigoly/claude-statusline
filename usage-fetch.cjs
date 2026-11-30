@@ -266,6 +266,23 @@ function claudeBinary() {
 }
 
 /**
+ * 書き戻し用の `claude -p` に渡す env。フェッチャが読むのは既定の保存先（readOAuth）なので、
+ * 本体にも**同じ保存先**を使わせる。statusline は本体から spawn されるため、本体の env をそのまま
+ * 引き継ぐと次の 2 つが保存先をずらす（2026-12-01 実測・本体 2.1.332）。
+ *   CLAUDE_CONFIG_DIR       … 本体は設定ディレクトリごとに別の Keychain 項目を使う（項目名の末尾に
+ *                             ハッシュが付く）。そこにログインが無ければ「Not logged in」で終わり、
+ *                             既定の項目は期限切れのまま残る
+ *   CLAUDE_CODE_OAUTH_TOKEN … Keychain のログインより優先される（無効な値を渡すと、Keychain に有効な
+ *                             ログインがあっても 401 で終わる）。Keychain 側の更新に頼れなくなる
+ */
+function refreshEnv() {
+  const env = Object.assign({}, process.env);
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.CLAUDE_CODE_OAUTH_TOKEN;
+  return env;
+}
+
+/**
  * Claude Code 本体に Keychain のトークンを書き戻させる。
  *
  * 2026-09-05 実測（本体 2.1.261）: 対話セッションはリフレッシュしたトークンを**メモリに持つだけで
@@ -290,9 +307,13 @@ function maybeTriggerRefresh(oauth, prev, nowSec) {
   if (!bin) return rec('disabled');
   // cwd は一時ディレクトリ: プロジェクトの CLAUDE.md / hook を拾わせない。
   // --no-session-persistence でセッションを残さず、--tools '' で 1 往復で終わらせる。
-  const args = ['-p', 'ok', '--model', 'haiku', '--no-session-persistence', '--disable-slash-commands', '--tools', ''];
+  // --setting-sources project,local: ユーザー設定を読ませない（cwd が一時ディレクトリなので、結果として
+  // どの設定ファイルも読まない）。ユーザー設定の env に CLAUDE_CONFIG_DIR があると、子の env から
+  // 外しても本体が起動後に入れ直し、別の保存先を見て「Not logged in」で終わる（refreshEnv のコメント）。
+  const args = ['-p', 'ok', '--model', 'haiku', '--no-session-persistence', '--disable-slash-commands', '--tools', '',
+    '--setting-sources', 'project,local'];
   const t0 = Date.now();
-  const r = spawnSync(bin, args, { cwd: os.tmpdir(), stdio: 'ignore', timeout: REFRESH_TIMEOUT_MS, windowsHide: true });
+  const r = spawnSync(bin, args, { cwd: os.tmpdir(), env: refreshEnv(), stdio: 'ignore', timeout: REFRESH_TIMEOUT_MS, windowsHide: true });
   const ms = Date.now() - t0;
   if (r.error) {
     if (r.error.code === 'ENOENT') return rec('no_binary', { ms });
