@@ -169,7 +169,9 @@ profile を叩くと 401「OAuth access token has expired」。つまり**対話
 
 → フェッチャは期限切れを見たら `claude -p` を 1 回起動し（`maybeTriggerRefresh()`）、同じ実行内で
 Keychain を読み直して取得へ進む。cwd は一時ディレクトリ（プロジェクトの CLAUDE.md / hook を拾わせない）、
-haiku、`--no-session-persistence --disable-slash-commands --tools ''`。実測 7 秒。
+haiku、`--no-session-persistence --disable-slash-commands --tools '' --setting-sources project,local`。
+env からは `CLAUDE_CONFIG_DIR` と `CLAUDE_CODE_OAUTH_TOKEN` を外す（下の「書き戻しは既定の保存先へ向ける」）。
+実測 7 秒（ユーザー設定を読ませなくなってからは 3〜4 秒）。
 バイナリは `CLAUDE_CODE_EXECPATH`（statusline を spawn した本体そのもの）→ `~/.local/bin/claude` → PATH。
 
 | 条件 | 挙動 |
@@ -186,6 +188,37 @@ haiku、`--no-session-persistence --disable-slash-commands --tools ''`。実測 
 compare-and-swap（保存時に Keychain の refresh token が自分の POST した値と一致する時だけ書き、
 違えば相手の値を採用する）で並走セッションを整合させている。ここが別の refresh token を書き込むと
 本体側の照合が崩れ、ログアウトさせうる。`claude -p` なら本体自身の手順に乗る。
+
+### 書き戻しは既定の保存先へ向ける (2026-12-01)
+
+また止まった。02:23 に access token が失効し、refresh token は生きているのに、4 行目は
+「token 期限切れ・claude -p で復帰」のままになった。`anthropic.refresh` には `timeout`（46 秒）が残っていた。
+
+その機械では、設定ディレクトリを `CLAUDE_CONFIG_DIR` で別の場所へ分け、ユーザー設定（`settings.json`）の
+`env` にも同じ値を入れていた。対話セッションは env の `CLAUDE_CODE_OAUTH_TOKEN` で認証していて、
+分けた先にはログインが無い。本体は設定ディレクトリごとに別の Keychain 項目
+（`Claude Code-credentials-<ハッシュ>`）を使うが、フェッチャが読むのは既定の `Claude Code-credentials`。
+statusline は本体から spawn されるので、書き戻し用の `claude -p` は本体の env をそのまま引き継ぎ、
+**フェッチャが読まない保存先**を見に行っていた。
+
+同じ引数の `claude -p` を一時ディレクトリから起動して確かめた結果（本体 2.1.332）:
+
+| 子プロセスの条件 | 結果 | 既定の Keychain 項目 |
+| --- | --- | --- |
+| 引き継いだ env のまま（`CLAUDE_CONFIG_DIR` あり） | `Not logged in`（exit 1） | 期限切れのまま |
+| env から `CLAUDE_CONFIG_DIR` を外す | `Not logged in`（exit 1）。ユーザー設定の `env` が起動後に入れ直す | 期限切れのまま |
+| env から外し、`--setting-sources project,local` を付ける | 応答（exit 0・3.7 秒） | **書き戻された**（期限が 8 時間先へ） |
+| さらに無効な `CLAUDE_CODE_OAUTH_TOKEN` を渡す | `401 Invalid bearer token`（exit 1）。Keychain のログインより env が優先される | 変わらない |
+
+上の 2 行は hook を無効にして測った（`--settings '{"disableAllHooks":true}'`・3 秒で返る）。
+フェッチャの記録が `exit_1` ではなく `timeout` だった理由は切り分けていない。
+
+→ `refreshEnv()` が子の env から `CLAUDE_CONFIG_DIR` と `CLAUDE_CODE_OAUTH_TOKEN` を外し、引数に
+`--setting-sources project,local` を足す。cwd は一時ディレクトリなので、結果としてどの設定ファイルも読まず、
+ユーザー設定の hook も走らない。代わりに、**ユーザー設定の `env` にしか書いていない値（プロキシなど）は
+書き戻しの `claude -p` に届かない**。プロセスの env（シェルや launchd が渡したもの）は今までどおり引き継ぐ。
+
+フェッチャ自身が読む場所は変えていない。既定の保存先（`~/.claude` 側のログイン）があることが前提のまま。
 
 ### 古さを表示に出す (`STALE_SEC`)
 
@@ -347,7 +380,7 @@ C=~/.claude/statusline-usage-cache.json; cp "$C" /tmp/cache.bak
 SVC="Claude Code-credentials-sltest"; now=$(( $(date +%s) * 1000 ))
 item() { j=$(printf '{"claudeAiOauth":{"accessToken":"x","refreshToken":"x","expiresAt":%s,"refreshTokenExpiresAt":%s}}' "$1" "$2")
   security add-generic-password -U -a "$USER" -s "$SVC" -X "$(printf '%s' "$j" | xxd -p | tr -d '\n')"; }
-FAKE=$(mktemp); printf '#!/bin/bash\n[ -n "$FAKE_SLEEP" ] && exec sleep "$FAKE_SLEEP"\necho "$@" >> /tmp/fake-claude.log\nexit ${FAKE_EXIT:-0}\n' > "$FAKE"; chmod +x "$FAKE"
+FAKE=$(mktemp); printf '#!/bin/bash\n[ -n "$FAKE_SLEEP" ] && exec sleep "$FAKE_SLEEP"\necho "$@ | config_dir=${CLAUDE_CONFIG_DIR-unset} env_token=${CLAUDE_CODE_OAUTH_TOKEN+set}" >> /tmp/fake-claude.log\nexit ${FAKE_EXIT:-0}\n' > "$FAKE"; chmod +x "$FAKE"
 run() { env STATUSLINE_KEYCHAIN_SERVICE="$SVC" STATUSLINE_CLAUDE_BIN="$FAKE" STATUSLINE_REFRESH_INTERVAL_SEC=1 "$@" node usage-fetch.cjs; sleep 1
   python3 -c "import json,os;j=json.load(open(os.path.expanduser('$C')));print(j['anthropic']['status'],j['anthropic'].get('refresh'))"; }
 item $((now-3600000)) $((now+86400000)); run                    # token_expired {'result': 'still_expired'}（偽 claude は呼ばれる）
@@ -356,6 +389,8 @@ run FAKE_EXIT=3                                                  # exit_3
 run FAKE_SLEEP=30 STATUSLINE_REFRESH_TIMEOUT_MS=2000             # timeout
 run STATUSLINE_CLAUDE_BIN=/nonexistent/claude                    # no_binary
 run STATUSLINE_CLAUDE_BIN=                                       # disabled
+run CLAUDE_CONFIG_DIR=/tmp/other CLAUDE_CODE_OAUTH_TOKEN=x; tail -1 /tmp/fake-claude.log
+#   → 引数の末尾が --setting-sources project,local、config_dir=unset、env_token= が空（子に渡っていない）
 item $((now-3600000)) $((now-1000)); run                        # refresh_token_expired（呼ばれない）→ 4 行目に「要再ログイン」
 security delete-generic-password -a "$USER" -s "$SVC"; cp /tmp/cache.bak "$C"
 ```
@@ -365,7 +400,9 @@ security delete-generic-password -a "$USER" -s "$SVC"; cp /tmp/cache.bak "$C"
 同じ実行内で `status: ok` になり `refresh.result = refreshed` が残る。
 
 必ず通すパターン: ⑩期限切れ→起動→書き戻し後に同じ実行で取得 ⑪間隔内は再起動しない
-⑫refresh token 切れは起動しない ⑬無効化 ⑭タイムアウト・異常終了・バイナリ不在で落ちない。
+⑫refresh token 切れは起動しない ⑬無効化 ⑭タイムアウト・異常終了・バイナリ不在で落ちない
+㉑`CLAUDE_CONFIG_DIR` と `CLAUDE_CODE_OAUTH_TOKEN` を立てて起動しても偽 `claude` には渡らず、
+引数に `--setting-sources project,local` が付く。
 
 プラン名（`planName`）は、profile の応答を変えて通す。ネットワークへ出さずに済むよう、`fetch` を差し替える
 preload を `node --require` で読ませ、HOME を一時ディレクトリへ向けて偽のトークンを置く
