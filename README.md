@@ -29,6 +29,7 @@ Node の単一スクリプトで、依存パッケージはありません。描
 󰜦 Max │ 5h 40% │ 7d 30% │ Fable 22% │ OR $12.3                  # 正常
 󰜦 Ultra │ 7d 30% │ Fable 22% │ OR $12.3                         # 正常（検証済みの Ultra は 5 時間枠が無いので 5h は出ない）
 󰜦 Max │ 5h 40% │ 7d 30% │ Fable 12% │  30時間前 (token 期限切れ・claude -p で復帰) │ OR $12.3   # 取得が止まっている
+󰜦 Ultra │ 7d 30% │ Fable 22% │ ログイン残り 3日 │ OR $12.3      # ログインの期限が近い（切れる前に claude auth login）
 ```
 
 プラン種別（Max ⇄ Ultra など）は既定 1 時間ごとに取り直すので、**プランを切り替えれば自動で追従します**。
@@ -177,6 +178,7 @@ cp integrations/orca/statusline-orca.sh ~/.claude/statusline-orca.sh
 | `STATUSLINE_STALE_SEC` | `1800` | この秒数だけ背景取得が成功していなければ「古い」として薄く落とす |
 | `STATUSLINE_CLAUDE_BIN` | 自動検出 | トークン期限切れ時に起動する `claude` のパス。空文字で起動そのものを無効化 |
 | `STATUSLINE_REFRESH_INTERVAL_SEC` | `1800` | `claude -p` を再起動するまでの最短間隔（秒） |
+| `STATUSLINE_LOGIN_WARN_SEC` | `432000` | ログインの期限がこの秒数以内に迫ったら `ログイン残り N日` を出す（既定 5 日） |
 | `RUNPOD_API_KEY` | 未設定 | RunPod 残額の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `NOVELAI_API_KEY` | 未設定 | Anlas 残高の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 
@@ -244,7 +246,7 @@ Claude Code は、起動するコマンドへ環境変数 `CLAUDE_CODE_SESSION_I
 ## 制約
 
 - **モデル別週間枠とプラン種別は stdin に載りません。** Claude Code が渡す `rate_limits` は `five_hour` / `seven_day` のみです。これらは背景フェッチャが Claude Code 自身の使う**非公開エンドポイント**（`/api/oauth/usage` と `/api/oauth/profile`）から補完しています。**公式にサポートされた経路ではなく、本体の更新で壊れる可能性があります。** 壊れても fail-open で、他の表示は出続けます（値は薄く落ち、経過時間が付きます）。
-- **OAuth トークンのリフレッシュは自前ではしません。** Keychain のトークンが期限切れの間は背景取得を丸ごと見送ります（1 回も叩きません）。Claude Code の対話セッションは更新したトークンを Keychain に書き戻さないため、期限切れを見つけたら `claude -p 'ok' --model haiku` を 1 回だけ起動して本体に書き戻させます（最短 30 分間隔・haiku への極小の 1 往復。`STATUSLINE_CLAUDE_BIN=''` で無効化）。refresh token まで切れている場合は「要再ログイン」と表示します。読むのは既定の保存先（`~/.claude` 側のログイン）だけです。`CLAUDE_CONFIG_DIR` で設定ディレクトリを分けていたり、`CLAUDE_CODE_OAUTH_TOKEN` で認証していたりしても、書き戻しの `claude -p` にはどちらも渡さず、ユーザー設定も読ませません（その `env` にしか無い値は届きません）。
+- **OAuth トークンのリフレッシュは自前ではしません。** Keychain のトークンが期限切れの間は背景取得を丸ごと見送ります（1 回も叩きません）。Claude Code の対話セッションは更新したトークンを Keychain に書き戻さないため、期限切れを見つけたら `claude -p 'ok' --model haiku` を 1 回だけ起動して本体に書き戻させます（最短 30 分間隔・haiku への極小の 1 往復。`STATUSLINE_CLAUDE_BIN=''` で無効化）。ログインそのものの期限（約 30 日・使っても延びません）は `claude -p` では直せないので、期限の 5 日前から 4 行目に `ログイン残り 3日` と出し、切れたあとは「ログイン期限切れ・claude auth login で復帰」と表示します。読むのは既定の保存先（`~/.claude` 側のログイン）だけです。`CLAUDE_CONFIG_DIR` で設定ディレクトリを分けていたり、`CLAUDE_CODE_OAUTH_TOKEN` で認証していたりしても、書き戻しの `claude -p` にはどちらも渡さず、ユーザー設定も読ませません（その `env` にしか無い値は届きません）。
 - **再描画はアイドル約 1fps・アクティブ約 3fps が上限**です（`refreshInterval` は整数秒のみ）。滑らかなアニメーションは構造的に実現できないため、配色は静的グラデーションを採用しています。
 - **truecolor 非対応の端末では色が近似表示**になります。
 

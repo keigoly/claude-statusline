@@ -177,11 +177,11 @@ env からは `CLAUDE_CONFIG_DIR` と `CLAUDE_CODE_OAUTH_TOKEN` を外す（下�
 | 条件 | 挙動 |
 | --- | --- |
 | 前回の起動から `REFRESH_INTERVAL_SEC`（既定 1800）未満 | 起動しない（本体側の不調で 5 分ごとに走らせない） |
-| `refreshTokenExpiresAt` も過ぎている | 起動しない。本体でも直せず再ログインが要る。statusline は「要再ログイン」と出す |
+| `refreshTokenExpiresAt` も過ぎている | 起動しない。本体でも直せず再ログインが要る。statusline は「ログイン期限切れ・claude auth login で復帰」と出す（下の「ログインの期限は先に知らせる」） |
 | `STATUSLINE_CLAUDE_BIN=''` | 機能ごと無効 |
 | 起動後も期限切れ | `refresh.result = still_expired` を残して `token_expired` のまま |
 
-記録は `anthropic.refresh = { at, result, ms }`。result は `refreshed` / `still_expired` /
+記録は `anthropic.refresh = { at, result, ms }` と `anthropic.loginExpiresAt`（ログインの期限・epoch 秒）。result は `refreshed` / `still_expired` /
 `refresh_token_expired` / `no_binary` / `timeout` / `exit_N` / `error` / `disabled`。
 
 **自前でリフレッシュはしない。** 本体は refresh token をローテートし、`~/.claude/.oauth_refresh.lock` と
@@ -219,6 +219,47 @@ statusline は本体から spawn されるので、書き戻し用の `claude -p
 書き戻しの `claude -p` に届かない**。プロセスの env（シェルや launchd が渡したもの）は今までどおり引き継ぐ。
 
 フェッチャ自身が読む場所は変えていない。既定の保存先（`~/.claude` 側のログイン）があることが前提のまま。
+
+### ログインの期限は先に知らせる (2026-12-10)
+
+また止まった。ただし今度は書き戻しの不具合ではない。書き戻しは前日の 12:19 にも通っていて（Keychain の
+項目の更新時刻）、取得も 14:32 まで成功していた。そのあと 18:26 に **ログインそのものの期限**（資格情報の `refreshTokenExpiresAt`）が来た。4 行目は
+「token 期限切れ・要再ログイン」と出ていたが、自動で戻るはずの「token 期限切れ」と同じ言葉で始まるので、
+書き戻しがまた壊れたように読めた。
+
+確かめたこと（本体 2.1.340）:
+
+| 確かめたこと | 結果 |
+| --- | --- |
+| ログインの期限は使うと延びるか | 延びない。失効の 6 時間前に書き戻された資格情報でも `refreshTokenExpiresAt` はログイン時の値のまま（ログインから約 30 日。同じ日に 2 回ログインした実測では 27.4 日後と 29.5 日後で、きっかり 30 日ではない） |
+| 期限を過ぎたあとの `claude auth status` | `loggedIn: true` のまま。`loginExpiresAt` が過去の時刻になっているだけで、見た目では切れたと分からない |
+| 長期トークン（`claude setup-token`）で代わりに取れるか | 取れない。`/api/oauth/profile` は 403 `oauth_scope_insufficient`（`user:profile` か `user:office` が要る）。`/api/oauth/usage` は認証より前の 429（`retry-after: 3600`） |
+
+つまり期限が来たら、ブラウザで承認する再ログイン（`claude auth login`）しか無い。コードで戻せない以上、
+できるのは**切れる前に知らせる**ことと、**切れたあとに何をすればよいかを言う**ことの 2 つ。
+
+- フェッチャは資格情報を読むたびに、期限を `anthropic.loginExpiresAt`（epoch 秒・新しい項目）へ写す。
+  成功・期限切れ・429 などどの経路でも書く。資格情報に期限が無ければ `null`、クールダウン中は前回の値のまま
+- statusline は残りが `LOGIN_WARN_SEC`（既定 5 日）以内になったら `ログイン残り 3日` を出す
+  （1 日を切ったら赤）。`loginExpiresAt` の無いキャッシュでは何も出さない
+- 切れたあとの理由は「ログイン期限切れ・claude auth login で復帰」。書き戻しで戻る「token 期限切れ・
+  claude -p で復帰」と言葉を分ける
+
+`CLAUDE_CONFIG_DIR` や `CLAUDE_CODE_OAUTH_TOKEN` を立てた環境で再ログインするときは、書き戻しと同じ理由で
+既定の保存先へ向ける。
+
+```sh
+env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude --setting-sources project,local auth login
+```
+
+| 条件 | `auth status` の `configDirectory` | `auth login` の書き込み先 |
+| --- | --- | --- |
+| env から外すだけ（ユーザー設定の `env` に `CLAUDE_CONFIG_DIR` がある） | 分けた先 | **分けた先の項目**（`Claude Code-credentials-<ハッシュ>`）。既定の項目は切れたまま |
+| 外して、`--setting-sources project,local` を `auth` の前に置く | 既定（`~/.claude`） | 既定の項目 |
+
+上の行は実際に踏んだ（ログインは成功と出るのに 4 行目が戻らない）。しかも `auth status` の `loginExpiresAt` は
+どちらの条件でも既定の項目の値を返すので、読む先と書く先が食い違う。`--setting-sources` は `auth` の後ろに
+置くと unknown option になる。
 
 ### 古さを表示に出す (`STALE_SEC`)
 
@@ -391,13 +432,33 @@ run STATUSLINE_CLAUDE_BIN=/nonexistent/claude                    # no_binary
 run STATUSLINE_CLAUDE_BIN=                                       # disabled
 run CLAUDE_CONFIG_DIR=/tmp/other CLAUDE_CODE_OAUTH_TOKEN=x; tail -1 /tmp/fake-claude.log
 #   → 引数の末尾が --setting-sources project,local、config_dir=unset、env_token= が空（子に渡っていない）
-item $((now-3600000)) $((now-1000)); run                        # refresh_token_expired（呼ばれない）→ 4 行目に「要再ログイン」
+item $((now-3600000)) $((now-1000)); run                        # refresh_token_expired（呼ばれない）→ 4 行目に「ログイン期限切れ・claude auth login で復帰」
 security delete-generic-password -a "$USER" -s "$SVC"; cp /tmp/cache.bak "$C"
 ```
 
 「起動後に本当に復帰する」経路は、偽 `claude` の中で本物の項目をテスト項目へコピーすると通る
 （`security find-generic-password -s "Claude Code-credentials" -w` → hex → `add-generic-password -U`）。
 同じ実行内で `status: ok` になり `refresh.result = refreshed` が残る。
+
+ログインの期限の予告は、キャッシュの `anthropic.loginExpiresAt` を書き換えて確認する（上の `back` と同じく、
+先にキャッシュを退避する）。
+
+```sh
+left() { python3 -c "
+import json,os,sys,time
+p=os.path.expanduser('~/.claude/statusline-usage-cache.json'); j=json.load(open(p))
+now=int(time.time())
+j['anthropic']={'lastSuccessAt':now,'lastAttemptAt':now,'status':'ok','cooldownUntil':None,'failures':0,'loginExpiresAt':now+int(sys.argv[1])}
+json.dump(j,open(p,'w'))" "$1"; echo "$IN" | node statusline.cjs | sed 's/\x1b\[[0-9;]*m//g' | sed -n 4p; }
+left 518400   # 残り 6 日 → 何も出ない
+left 388800   # ログイン残り 4日（黄）
+left 72000    # ログイン残り 20時間（赤）
+cp /tmp/cache.bak "$C"
+```
+
+必ず通すパターン: ㉒残りがしきい値より長い（出ない）㉓しきい値以内（黄）㉔1 日未満（赤）
+㉕期限切れ（予告は消え、古さの理由が「ログイン期限切れ」になる）㉖`loginExpiresAt` の無いキャッシュ・`null`
+（変更前と同じ表示）㉗フェッチャが成功・期限切れ・429・応答形式の変化のどの経路でも `loginExpiresAt` を書く。
 
 必ず通すパターン: ⑩期限切れ→起動→書き戻し後に同じ実行で取得 ⑪間隔内は再起動しない
 ⑫refresh token 切れは起動しない ⑬無効化 ⑭タイムアウト・異常終了・バイナリ不在で落ちない

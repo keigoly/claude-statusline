@@ -253,6 +253,14 @@ function tokenExpired(oauth, nowSec) {
   return !!expSec && nowSec >= expSec - TOKEN_SKEW_SEC;
 }
 
+// ログインの期限（refresh token の期限）を epoch 秒で返す。資格情報に無ければ null。
+// 本体のログインは一定の日数で切れ、リフレッシュしても延びない（2026-12-09 実測: 11-10 のログインが
+// 約 30 日後に失効。その 6 時間前の書き戻しでも期限は動かなかった）。切れたあとは再ログインしか無いので、
+// 期限そのものをキャッシュへ写し、statusline が切れる前から残りを出せるようにする（anthropic.loginExpiresAt）。
+function loginExpiry(oauth) {
+  return oauth && typeof oauth.refreshTokenExpiresAt === 'number' ? Math.floor(oauth.refreshTokenExpiresAt / 1000) : null;
+}
+
 // `claude -p` に使う本体バイナリ。statusline は本体から spawn されるので CLAUDE_CODE_EXECPATH が
 // 「いま動いている本体そのもの」を指す。無ければ通常のインストール先、最後は PATH に任せる。
 // STATUSLINE_CLAUDE_BIN は上書き用（テストで偽物を差す / 空文字で機能ごと無効化）。
@@ -301,7 +309,7 @@ function refreshEnv() {
 function maybeTriggerRefresh(oauth, prev, nowSec) {
   if (prev && prev.at && nowSec - prev.at < REFRESH_INTERVAL_SEC) return null;
   const rec = (result, extra) => Object.assign({ at: nowSec, result }, extra || {});
-  const rtExp = typeof oauth.refreshTokenExpiresAt === 'number' ? Math.floor(oauth.refreshTokenExpiresAt / 1000) : null;
+  const rtExp = loginExpiry(oauth);
   if (rtExp && nowSec >= rtExp) return rec('refresh_token_expired');
   const bin = claudeBinary();
   if (!bin) return rec('disabled');
@@ -409,6 +417,8 @@ async function main() {
   const sched = (prev && prev.anthropic) || {};
   // `claude -p` を最後に起動した記録。成功・失敗どちらの経路でも引き継ぐ（間隔判定と診断用）。
   let refresh = sched.refresh || null;
+  // ログインの期限（epoch 秒）。資格情報を読んだあとに決まり、成功・失敗どちらの経路でも書く。
+  let loginExpiresAt = null;
   const finish = (anthropic) => { writeCache(Object.assign(base, { anthropic })); unlock(); };
   // 失敗・見送り時: 最後に成功した時刻は保ったまま、状態だけ更新して終わる。
   const halt = (status, cooldownUntil, failures) => finish({
@@ -418,6 +428,7 @@ async function main() {
     cooldownUntil: cooldownUntil || null,
     failures: failures == null ? (sched.failures || 0) : failures,
     refresh,
+    loginExpiresAt,
   });
 
   // ① クールダウン中はネットワークへ出ない
@@ -427,6 +438,7 @@ async function main() {
   }
 
   let oauth = readOAuth();
+  loginExpiresAt = loginExpiry(oauth);
   if (!oauth || !oauth.accessToken) { halt('no_token', nowSec + 300, 0); return; }
 
   // ② 期限切れトークンでは叩かない（判定はローカルで無料なので cooldown も置かない）。
@@ -438,6 +450,7 @@ async function main() {
       refresh = r;
       if (r.result === 'ran') {
         oauth = readOAuth() || oauth;
+        loginExpiresAt = loginExpiry(oauth);
         r.result = tokenExpired(oauth, nowSec) ? 'still_expired' : 'refreshed';
       }
     }
@@ -497,7 +510,7 @@ async function main() {
     weekly_all: null,
     scoped: [],
     overage: null,
-    anthropic: { lastSuccessAt: nowSec, lastAttemptAt: nowSec, status: 'ok', cooldownUntil: null, failures: 0, refresh },
+    anthropic: { lastSuccessAt: nowSec, lastAttemptAt: nowSec, status: 'ok', cooldownUntil: null, failures: 0, refresh, loginExpiresAt },
   });
   const limits = Array.isArray(data.limits) ? data.limits : [];
   let parsed = 0;
@@ -529,6 +542,7 @@ async function main() {
       cooldownUntil: nowSec + 300,
       failures: (sched.failures || 0) + 1,
       refresh,
+      loginExpiresAt,
     };
   }
   if (data.extra_usage && data.extra_usage.is_enabled) {
