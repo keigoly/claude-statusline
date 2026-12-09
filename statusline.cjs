@@ -158,6 +158,13 @@ const STALE_REASON = {
   schema: '応答形式の変化',
 };
 
+// ログインの期限がこの秒数以内に迫ったら、4 行目に残りを出す（既定 5 日）。
+// ログインは一定の日数で必ず切れ、使っても延びない。切れたあとは `claude -p` でも直せず、
+// ブラウザでの再ログインしか無い。2026-12-09、期限を過ぎてから「token 期限切れ」と出て初めて気付いた。
+// 切れてから知らせるのでは遅いので、切れる前から出す。期限はフェッチャがキャッシュへ写した値
+// （anthropic.loginExpiresAt・epoch 秒）で、無い（旧キャッシュ・資格情報に期限が無い）ときは何も出さない。
+const LOGIN_WARN_SEC = Number(process.env.STATUSLINE_LOGIN_WARN_SEC) || 432000;
+
 // 最後に Anthropic の取得が成功してからの経過秒。旧形式キャッシュ（anthropic 無し）は
 // fetchedAt が成功時のみ更新される値なのでそのまま使える。判定材料が無ければ null。
 function anthropicAge(cache) {
@@ -648,13 +655,21 @@ function render(data) {
   if (usage && Array.isArray(usage.scoped)) {
     for (const b of usage.scoped) { const s = renderScoped(b, stale); if (s) seg4.push(s); }
   }
+  // ログインの期限が近い（残り LOGIN_WARN_SEC 以内）なら残りを出す。1 日を切ったら赤。
+  // 切れたあとは下の古さの表示（ログイン期限切れ）が引き継ぐ。
+  const an = usage && usage.anthropic;
+  const loginLeft = an && typeof an.loginExpiresAt === 'number' ? an.loginExpiresAt - Math.floor(Date.now() / 1000) : null;
+  if (loginLeft != null && loginLeft > 0 && loginLeft <= LOGIN_WARN_SEC) {
+    seg4.push(`ログイン残り ${paint(fmtAge(loginLeft), loginLeft < 86400 ? C.red : C.yellow)}`);
+  }
   // ここまでが Anthropic 由来。古ければ経過時間を赤で添える（貼り付く失敗だけ理由も出す）。
   if (stale) {
-    const an = usage && usage.anthropic;
     let why = STALE_REASON[an && an.status];
     // 期限切れは通常フェッチャが `claude -p` を起動して直す。それでも出ているなら、refresh token
     // 自体が切れて再ログインが要るか、起動が失敗している。前者は対処が違うので言い分ける。
-    if (an && an.status === 'token_expired' && an.refresh && an.refresh.result === 'refresh_token_expired') why = 'token 期限切れ・要再ログイン';
+    // 「token 期限切れ」と同じ言葉で始めると、自動で戻るはずのものが戻っていないように読める
+    // （2026-12-10）。ログインそのものの期限だと分かる言葉にし、直す操作を添える。
+    if (an && an.status === 'token_expired' && an.refresh && an.refresh.result === 'refresh_token_expired') why = 'ログイン期限切れ・claude auth login で復帰';
     seg4.push(`${ic(I.stale)} ${paint(fmtAge(age) + '前', C.red)}${why ? ` ${C.dim}(${why})${C.reset}` : ''}`);
   }
   // OpenRouter 残額（背景キャッシュ由来）。min(クレジット残高, キー期間上限残) = 実際に使い切れる額。
