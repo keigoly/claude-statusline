@@ -13,7 +13,7 @@
  *        agy usage の背景取得。agy が無い・一度も取れていなければ行ごと出ない
  *   6) [wallet] OR/RP/Anlas 残額（2026-12-11 に 4 行目から移した）
  *   7) [pr] PR #番号
- *   4・5 行目の先頭は、Ghostty でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
+ *   4・5 行目の先頭は、Ghostty か Orca でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
  *
  * stdin: Claude Code が渡す JSON（https://code.claude.com/docs/en/statusline 準拠）。
  *   model.display_name … 現在セッションのモデル
@@ -93,7 +93,8 @@ const ic = (g) => `${C.orange}${g}${C.reset}`;
 // プレースホルダ文字のほうは取り除かれずに端末まで届く。/dev/tty を開く方法も使えない。Claude Code は
 // ステータスラインを制御端末なしで起動する（ENXIO）。送り手は親をたどって本体の端末を見つけて書く。
 //
-// 出すのは、端末が Ghostty（cmux 内蔵のものを含む）で、ロゴの PNG が置いてあるときだけ。
+// 出すのは、端末が Ghostty（cmux 内蔵のものを含む）か Orca（Kitty の画像方式を有効にしたもの）で、
+// ロゴの PNG が置いてあるときだけ。
 // それ以外は従来の Nerd Font の記号に戻る。Kitty の画像方式を知らない端末では、プレースホルダ文字が
 // 豆腐（□）になるため。ロゴの PNG はリポジトリに入れない（各社の商標のため。置き場所は README）。
 const LOGO_DIR = process.env.STATUSLINE_LOGO_DIR || path.join(os.homedir(), '.claude', 'statusline-logos');
@@ -109,7 +110,14 @@ function logosEnabled() {
   const m = (process.env.STATUSLINE_LOGOS || 'auto').toLowerCase();
   if (m === 'off') return false;
   if (m === 'on') return true;
-  return /^ghostty$/i.test(process.env.TERM_PROGRAM || ''); // 実機で確かめたのは Ghostty だけ
+  // auto は実機で確かめた端末だけ。Ghostty（cmux 内蔵を含む）と、Kitty の画像方式を有効にした Orca。
+  // Orca は画像の方式を有効にしたときだけ、子へ ORCA_IMAGE_PROTOCOL=kitty を渡す（1.4.277 / 1.4.304 で確認）。
+  // Windows では出さない。送り手が端末を探す方法（ps と /dev/tty*）が無く、プレースホルダだけが届くと
+  // その 2 マスが空白になるため（2026-12-12）。
+  if (process.platform === 'win32') return false;
+  const tp = process.env.TERM_PROGRAM || '';
+  if (/^ghostty$/i.test(tp)) return true;
+  return /^orca$/i.test(tp) && process.env.ORCA_IMAGE_PROTOCOL === 'kitty';
 }
 function logoFile(name) {
   const l = LOGOS[name];
