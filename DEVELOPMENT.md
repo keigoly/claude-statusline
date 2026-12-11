@@ -8,6 +8,7 @@
 | --- | --- |
 | `statusline.cjs` | 本体。Claude Code が各描画で **stdin に JSON** を渡して実行し、**標準出力がそのままステータス行**になる。git を 1 回叩く以外は I/O をローカルファイルに限る |
 | `usage-fetch.cjs` | 背景フェッチャ。ネットワークへ出るのはこのプロセスだけ。結果をキャッシュへ atomic に書く |
+| `logo-send.cjs` | ロゴ画像の送り手（2026-12-11）。本体が detached で起動し、Claude Code の端末へ画像の命令を書く。ネットワークには出ない |
 
 キャッシュは `~/.claude/statusline-usage-cache.json`。
 
@@ -283,11 +284,12 @@ env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude --setting-sources pro
 
 | 対象 | 色 |
 | --- | --- |
-| アイコン | オレンジ `#FF6A00`（truecolor）で統一 |
+| アイコン | オレンジ `#FF6A00`（truecolor）で統一。4・5 行目の先頭がロゴ画像のときは画像の色 |
 | モデル名 | 主要モデルごとに `sheen(base, shine)` で中央がふわっと光る左右対称の静的グラデ。それ以外は teal 単色 |
 | effort | low=白 / medium=青 / high=緑 / xhigh=赤 / max=金 |
 | 使用率バー・％ | 0-30%=緑 / 31-60%=黄 / 61-90%=赤 / 91%+=紫（`barColor()`） |
-| プラン種別 | 金 |
+| プラン種別 | 金。Antigravity の `AG Pro` も金 |
+| Antigravity のグループ名 | teal。枠と枠の区切り ` · ` は gray |
 | 外注先モデル名 | 藤色 `#A78BFA`。**自前モデルの sheen とは意図的に別系統**にして「外部へ出ている」ことを一目で分かるようにしている |
 | OpenRouter / RunPod 残額 | `balanceColor()`。**使用率ではなく残額の絶対値**（$15 / $10 / $5）。上限 $50 の 30% 残と $5 の 30% 残では意味が違うため |
 | Anlas 残高 | `anlasColor()`。USD ではないので `balanceColor()` とは別のしきい値（500 / 1000 / 2000）。値は月の付与分 `fixedTrainingStepsLeft` と購入分 `purchasedTrainingSteps` の合計。付与分だけを出していた頃は、付与分を使い切ると購入分が残っていても「Anlas 0」と出た（2026-10-03） |
@@ -338,6 +340,95 @@ stdin の `session_id` と突き合わせる。Claude Code は起動するコマ
 
 Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちても、もう片方が取れていれば
 キャッシュへ載せる。これにより片方の障害でもう片方の表示が消えることはない。
+
+## Antigravity の枠 (5 行目・2026-12-11)
+
+### どこから取るか
+
+`agy usage --json`（Antigravity CLI 1.5.28 で確認）。応答の形は次のとおりで、フェッチャは
+`groups[].name` と `buckets[].window` / `remaining_fraction` / `reset_time` だけを使う。
+
+```json
+{"status":"SUCCESS","command":{"name":"usage","data":{"description":"…","groups":[
+  {"name":"Gemini Models","buckets":[
+    {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.59,"reset_time":"2026-12-18T06:03:04Z"},
+    {"id":"gemini-5h","window":"5h","remaining_fraction":0.76,"reset_time":"2026-12-11T11:03:00Z"}]},
+  {"name":"Claude and GPT models","buckets":[ … ]}]}}}
+```
+
+- 1 回 5〜6 秒かかる。描画の中では実行できないので、Anthropic・残額と同じく背景フェッチャで取る。
+  他の取得と `Promise.all` で並べるので、フェッチャ全体の所要は `agy` の 5〜6 秒に揃う
+- まだ使っていない枠には `reset_time` が無い。表示ではリセット時刻を省く
+- グループ内のモデル（Gemini 系 / Claude・GPT 系）は 5 時間枠と週次枠を共有し、トークンの費用に比例して減る。
+  Antigravity の Claude の枠は Claude Code（4 行目）の枠とは別勘定
+- **プラン名（Pro など）は応答に無い。** ローカルのファイルにもログにも無く、取れるのは非公開 API だけだったので、
+  `STATUSLINE_AG_PLAN` で手で名乗る形にした
+- `agy` は実行のたびに `~/.gemini/antigravity-cli/log` へログファイルを 1 つ作る。5 分ごとに増えないよう、
+  `--log-file /dev/null` を付ける（付けると増えないことを実行の前後で数えて確認した）
+- 未ログインでは stderr に `Please sign in to view account usage…` を出して exit 1。ブラウザは開かない
+- cmux は `cmux.app/Contents/Resources/bin/agy` というラッパーを `PATH` に置く。これは飛ばして本物を探す
+
+### キャッシュの形（`antigravity`・足しただけ）
+
+```json
+"antigravity": {"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","used":24.4,"resetsAt":1796984961}, …]}, …],
+                "lastSuccessAt":1796966956,"lastAttemptAt":1796966956,"status":"ok"}
+```
+
+`status` は `ok` / `not_installed` / `not_logged_in` / `timeout` / `error` / `schema`。失敗しても `groups` と
+`lastSuccessAt` は前回のまま残す（Anthropic 側と同じ）。`agy` が無く前回値も無いときだけ `null`。
+本体は `lastSuccessAt` から `STALE_SEC` 以上経っていれば薄く落とし、`not_logged_in` と `schema` のときだけ理由を添える
+（時間が経てば直る `timeout` / `error` には付けない）。
+
+## ロゴ画像 (4・5 行目の先頭・2026-12-11)
+
+### 仕組み
+
+Kitty の画像方式の **Unicode プレースホルダ**を使う。
+
+1. 画像を端末へ送る: `ESC _G a=T,U=1,f=100,t=f,i=<番号>,c=2,r=1,q=2;<PNG のパスの base64> ESC \`
+   （`t=f` はファイルの場所を渡す方式。端末が自分でファイルを読むので 1 回 100 バイト台）
+2. 本体は、行の先頭に `U+10EEEE` + 結合文字（行 0・列 0 / 列 1）の 2 文字を、前景色 = 画像の番号で出す。
+   端末はその 2 マスに画像を描く
+
+### 調べて分かったこと（Claude Code 2.1.345 / cmux 0.65.2 内蔵の Ghostty 1.3.2）
+
+- **本体の stdout に 1. の命令を混ぜても届かない。** Claude Code が取り除く（画像は出ず、行の幅も変わらなかった）
+- **プレースホルダ文字は取り除かれずに端末まで届く**（`cmux read-screen` で `U+10EEEE U+0305 U+0305 …` を確認）
+- **`/dev/tty` は開けない。** Claude Code はステータスラインを制御端末なしで起動する（`ENXIO`）
+- 親をたどると、Claude Code 本体が端末（`/dev/ttysNNN`）を持っている。そこへ 1. を直接書くと、
+  プレースホルダの位置にロゴが描かれた（スクリーンショットで確認）
+- statusline の親（`sh`）を起点に親をたどると、送り手が `ps` を叩く頃には `sh` が終わっていてたどれないことがある。
+  Claude Code が子へ渡す env の `CLAUDE_PID` を起点にする
+- `q=2` を付けないと端末が返事を返し、それが Claude Code の入力に混ざる
+
+### 位置と大きさを揃える (2026-12-11)
+
+最初は 64px の正方形のロゴを送り、`ロゴ + 空白 + 文字` と描いていた。実機（Retina・1 マス ≒ 17×35px）で測ると、
+ほかの行の記号（幅 24px・マスの左端から）に比べて、次のようにずれていた。
+
+- ロゴの後ろの文字が 1 マス右へずれる。ロゴの 2 マスが「記号 1 マス + 空白 1 マス」と同じ幅なのに、さらに空白を足していたため
+- ロゴが右に寄って大きい。端末は画像を 2 マスの枠に縦横比を保って収め、**中央に描く**。正方形の画像は 34px 四方で中央に出た
+  （Claude は余白の無い画像で 32px、記号は 24px）
+
+直し方は 2 つ。ロゴの後ろの空白をやめる（絵文字は 2 マスなので、そのときだけ空白を足す）。PNG を 2 マスの枠より
+横長（横:縦 = 1.3:1）に作り、ロゴを左寄せ・幅の約 7 割に置く。横長にしておけば、端末は横幅を 2 マスちょうどに合わせて
+縦を中央に置くので、横の位置はフォントによらず決まる（1 マスの縦横比が 0.42〜0.62 の範囲なら、枠の縦横比は 1.3 より小さい）。
+
+### なぜ送り手を分けたか
+
+親をたどるには `ps` を起動する（1 回 10〜50ms）。描画の中では起動せず、本体はマーカー
+（`<tmpdir>/claude-statusline-logos/<session_id>`）の mtime だけを見て、送り直しの時期なら `logo-send.cjs` を
+detached で起動する。送り手は見つけた端末と pid をマーカーへ書き、持ち主が生きている間は 2 回目から `ps` を省く。
+
+端末が画像を捨てる条件（画面の全消去・リセットなど）をすべては確かめていない。確かめられなかったので、
+**既定 60 秒ごとに送り直す**（消えても最長 60 秒で戻る）。
+
+### 出す条件
+
+`TERM_PROGRAM=ghostty` のときだけ（実機で確かめた端末がそれだけのため）。対応していない端末ではプレースホルダが
+豆腐になるので、自動では広げない。tmux の中では `TERM_PROGRAM=tmux` になるので出ない（tmux は素通しの設定が要るため）。
+ロゴの PNG はリポジトリに入れない（各社の商標）。無ければ記号に戻る。
 
 ## 主ツリーの運用違反表示 (2 行目)
 
@@ -510,6 +601,37 @@ git -C "$D" worktree add -q "$D-main" main
 r "$D-main"                              # ④ worktree が main → 赤「worktree が main を保持」
 r "$D/sub" 2>/dev/null; r /tmp           # ⑤ サブディレクトリでも判定 / git 外は行ごと消える
 ```
+
+### Antigravity の取得（一時的な HOME で本物のキャッシュに触れない）
+
+```sh
+H=$(mktemp -d); mkdir -p $H/.claude; S=$(mktemp -d)
+f() { env -u STATUSLINE_ENV_FILE HOME=$H STATUSLINE_KEYCHAIN_SERVICE=none STATUSLINE_CLAUDE_BIN= "$@" node usage-fetch.cjs
+      node -e 'console.log(JSON.stringify(require(process.argv[1]).antigravity))' $H/.claude/statusline-usage-cache.json; }
+printf '#!/bin/sh\nHOME=%s exec %s/.local/bin/agy "$@"\n' "$HOME" "$HOME" > $S/agy-real; chmod +x $S/agy-real
+f STATUSLINE_AGY_BIN=$S/agy-real                       # ① status ok・グループ 2 つ
+f STATUSLINE_AGY_BIN=$HOME/.local/bin/agy              # ② 一時 HOME は未ログイン → not_logged_in・groups は①のまま
+printf '#!/bin/sh\nsleep 5\n' > $S/slow; chmod +x $S/slow
+f STATUSLINE_AGY_BIN=$S/slow STATUSLINE_AGY_TIMEOUT_MS=1000   # ③ timeout・groups は①のまま
+f STATUSLINE_AGY_BIN=/nonexistent                      # ④ not_installed・groups は①のまま
+rm $H/.claude/statusline-usage-cache.json; f STATUSLINE_AGY_BIN=   # ⑤ 前回値なしの not_installed → null
+```
+
+### 5・6 行目とロゴ
+
+キャッシュを手で作り、`antigravity` を変えて描く。`lastSuccessAt` を 45 分前にすると薄く落ちて経過時間が付き、
+`status` を `not_installed` にするか `antigravity` を消すと 5 行目が消える（旧形式のキャッシュ）。
+
+```sh
+# ロゴのプレースホルダ（先頭が 10eeee 305 305 10eeee 305 30d なら出ている）
+echo '{"session_id":"t1","rate_limits":{"seven_day":{"used_percentage":30}}}' |
+  TERM_PROGRAM=ghostty STATUSLINE_LOGO_DIR=/path/to/logos node statusline.cjs | sed -n 2p |
+  node -e 'const s=require("fs").readFileSync(0,"utf8").replace(/\x1b\[[0-9;]*m/g,"");console.log([...s].slice(0,6).map(c=>c.codePointAt(0).toString(16)).join(" "))'
+TERM_PROGRAM=Apple_Terminal …   # → 記号に戻る。STATUSLINE_LOGOS=off でも同じ
+```
+
+画像が実際に描かれるかは、Ghostty の中で `claude --settings <statusLine をこの worktree に向けた JSON>` を起動して目で見る。
+ウィンドウが別の Space にあると cmux の画面取得は空になるので、見えている状態で確かめる。
 
 ## Orca との併存 (2026-09-22)
 
