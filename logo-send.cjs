@@ -31,6 +31,13 @@
  *   Orca の画面がほかの機械にあっても（別の機械の端末を手元の Orca で見るなど）、ファイルは端末が動いている
  *   機械の Orca が読む。写しも端末と同じ機械に置くので、そのまま届く。
  *
+ * Windows（2026-12-12 追加）:
+ *   Windows には /dev/ttysNNN のような端末のファイルが無い。代わりに logo-send-win.ps1（PowerShell）が
+ *   Claude Code 本体（CLAUDE_PID）のコンソールへ AttachConsole でつなぎ、同じ命令を書く。Orca 1.4.304 の
+ *   Windows の端末（同梱の ConPTY = OpenConsole 1.23）は、Kitty の命令を素通しして Orca まで届けた
+ *   （実機で確認。プレースホルダ文字も届く）。PowerShell の起動に 1 回 0.5 秒前後かかるが、送り手は
+ *   detached で、送るのは既定 60 秒に 1 回なので描画は待たない。
+ *
  * 失敗方針（fail-open）: 端末が見つからない・書けない（O_NONBLOCK で EAGAIN 等）ときは何もせず終わる。
  *   ロゴの欄が空白になるだけで、次の送り直しの時期にまた試す。
  */
@@ -82,19 +89,36 @@ function stage(file, dir) {
   return dst;
 }
 
+// Windows: 下請けの PowerShell に、pid のコンソールへ seq を書かせる。失敗は例外で返る（終了コードが 0 以外）。
+// windowsHide で PowerShell は見えない新しいコンソールで起動し、下請けがそこから離れて相手へつなぐ。
+function writeWin(pid, seq) {
+  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const helper = path.join(__dirname, 'logo-send-win.ps1');
+  execFileSync(ps, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper,
+    '-TargetPid', String(pid), '-B64', Buffer.from(seq).toString('base64')],
+  { stdio: 'ignore', windowsHide: true, timeout: 20000 });
+}
+
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
 function main() {
   if (!marker || !specs.length) return;
-  // 前回見つけた端末を使い回す（持ち主がまだ生きている間だけ）。
+  const win = process.platform === 'win32';
   let found = null;
-  try {
-    const m = JSON.parse(fs.readFileSync(marker, 'utf8'));
-    if (m && typeof m.tty === 'string' && Number.isInteger(m.pid) && alive(m.pid)) found = { pid: m.pid, tty: m.tty };
-  } catch (_) {}
-  if (!found) found = findTty(Number(startPid));
+  if (win) {
+    // Windows は端末を探さない。起点（CLAUDE_PID）のコンソールへ直接つなぐ。
+    const pid = Number(startPid);
+    if (Number.isInteger(pid) && pid > 0 && alive(pid)) found = { pid, tty: null };
+  } else {
+    // 前回見つけた端末を使い回す（持ち主がまだ生きている間だけ）。
+    try {
+      const m = JSON.parse(fs.readFileSync(marker, 'utf8'));
+      if (m && typeof m.tty === 'string' && Number.isInteger(m.pid) && alive(m.pid)) found = { pid: m.pid, tty: m.tty };
+    } catch (_) {}
+    if (!found) found = findTty(Number(startPid));
+  }
   if (!found) return;
 
   const imgDir = path.join(path.dirname(marker), 'img');
@@ -109,15 +133,19 @@ function main() {
   }
   if (!seq) return;
 
-  let fd;
-  try {
-    // O_NOCTTY: この端末を自分の制御端末にしない / O_NONBLOCK: 端末が詰まっていても待たない
-    fd = fs.openSync(found.tty, fs.constants.O_WRONLY | fs.constants.O_NOCTTY | fs.constants.O_NONBLOCK);
-    fs.writeSync(fd, seq);
-  } catch (_) {
-    return;
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} }
+  if (win) {
+    try { writeWin(found.pid, seq); } catch (_) { return; }
+  } else {
+    let fd;
+    try {
+      // O_NOCTTY: この端末を自分の制御端末にしない / O_NONBLOCK: 端末が詰まっていても待たない
+      fd = fs.openSync(found.tty, fs.constants.O_WRONLY | fs.constants.O_NOCTTY | fs.constants.O_NONBLOCK);
+      fs.writeSync(fd, seq);
+    } catch (_) {
+      return;
+    } finally {
+      if (fd !== undefined) { try { fs.closeSync(fd); } catch (_) {} }
+    }
   }
   try { fs.writeFileSync(marker, JSON.stringify({ pid: found.pid, tty: found.tty, sentAt: Math.floor(Date.now() / 1000) })); } catch (_) {}
 

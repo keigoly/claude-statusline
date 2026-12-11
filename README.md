@@ -61,7 +61,7 @@ Node のスクリプトだけで動き、依存パッケージはありません
 - macOS または Windows。プラン種別・週間枠の取得は Keychain を読みますが、**失敗したら `~/.claude/.credentials.json` に退避されたトークンへフォールバックする**ため、Keychain の無い Windows でも 4 行目まで出ます（実測: Windows 11 / Node 24 / Claude Code ネイティブ版）。Windows では Claude Code が `statusLine` を Git Bash の `sh` で実行するので、Git for Windows が要ります
 - Nerd Font（アイコン表示用。無い場合は `STATUSLINE_ICONS=emoji` で絵文字にフォールバック）
 - （任意）Antigravity CLI（`agy`）… 5 行目の Antigravity の枠に使います。macOS と Windows で確かめています
-- （任意）Ghostty か Orca … 4・5 行目の先頭をロゴ画像にするときに使います（Ghostty は cmux に内蔵のものを含みます。Orca は Kitty の画像方式を有効にしたとき。どちらも macOS）
+- （任意）Ghostty か Orca … 4・5 行目の先頭をロゴ画像にするときに使います（Ghostty は cmux に内蔵のものを含みます。Orca は Kitty の画像方式を有効にしたとき。Ghostty は macOS、Orca は macOS と Windows）
 
 ## インストール
 
@@ -220,7 +220,7 @@ Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claud
 | `STATUSLINE_AG_PLAN` | 未設定 | 5 行目の `AG` の後ろに出す Antigravity のプラン名（例: `Pro`）。`agy` からは取れないため手で書く |
 | `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
 | `STATUSLINE_AGY_TIMEOUT_MS` | `30000` | `agy usage` を打ち切るまでの時間（ミリ秒） |
-| `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ（Windows では出さない）、`on` で常に、`off` で出さない |
+| `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
 | `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png`）を置くディレクトリ |
 | `STATUSLINE_LOGO_RESEND_SEC` | `60` | ロゴ画像を端末へ送り直す間隔（秒） |
 
@@ -309,9 +309,10 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 
 端末が **Ghostty**（cmux に内蔵のものを含む）か **Orca**（Kitty の画像方式を有効にしたもの）で、ロゴの PNG が
 置いてあれば、4 行目の先頭に Claude、5 行目の先頭に Antigravity のロゴ画像を出します（2 マス）。
-条件がそろわなければ従来の記号のままです。Windows では出しません。
+条件がそろわなければ従来の記号のままです。Windows は Orca の中だけで出します。
 
 1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/claude.png` と `antigravity.png` に置く
+   （Windows では `%USERPROFILE%\.claude\statusline-logos\`）
    （**ロゴは各社の商標のため、このリポジトリには入れていません**。各社の公式の素材から用意してください）
 2. PNG は次の形に作る。端末はこの画像を 2 マスの枠に、縦横比を保ったまま収めて中央に描きます。
    - キャンバスは**横:縦 = 1.3:1**（例: 130×100px）。2 マスの枠より横長にしておくと、横幅がちょうど 2 マスに合います
@@ -328,6 +329,7 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 画像の本体は背景のプロセス（`logo-send.cjs`）が Claude Code の端末へ直接送ります（ファイルの場所だけを送るので 1 回 100 バイト台）。
 送るのは、PNG を一時ディレクトリへ写したものの場所です（Orca は作業フォルダか一時フォルダの中のファイルしか読まないため）。
 Claude Code は statusline の出力から画像の命令を取り除くため、この 2 段構えにしています。
+Windows では、送り手が PowerShell の小さな下請け（`logo-send-win.ps1`）を使い、Claude Code のコンソールへつないで書きます。
 端末が画像を捨てた場合に備えて、既定で 60 秒ごとに送り直します。
 
 ## 制約
@@ -337,7 +339,7 @@ Claude Code は statusline の出力から画像の命令を取り除くため�
 - **再描画はアイドル約 1fps・アクティブ約 3fps が上限**です（`refreshInterval` は整数秒のみ）。滑らかなアニメーションは構造的に実現できないため、配色は静的グラデーションを採用しています。
 - **truecolor 非対応の端末では色が近似表示**になります。
 - **Antigravity の枠は `agy usage --json` の出力に頼っています。** 形が保証された経路ではないので、`agy` の更新で形が変わると「応答形式の変化」と出て、値は最後に取れたまま薄く落ちます。
-- **ロゴ画像を自動で出すのは Ghostty と Orca（macOS）だけです。** Kitty の画像方式（Unicode プレースホルダ）に対応した他の端末でも動く見込みですが、`STATUSLINE_LOGOS=on` で自己責任で有効にしてください。対応していない端末では豆腐（□）になります。Windows では、送り手が Claude Code の端末を見つける手段が無いため出しません。
+- **ロゴ画像を自動で出すのは Ghostty（macOS）と Orca（macOS・Windows）だけです。** Kitty の画像方式（Unicode プレースホルダ）に対応した他の端末でも動く見込みですが、`STATUSLINE_LOGOS=on` で自己責任で有効にしてください。対応していない端末では豆腐（□）になります。Windows は Orca の中だけで確かめています（Windows Terminal などでは確かめていないので、自動では出しません）。
 - **ロゴ画像の送り手は、Claude Code の画面出力とは別に端末へ書き込みます。** 書き込みは 1 回 100 バイト台で、既定では 60 秒に 1 回です。Claude Code の大きな描画と重なった瞬間に 1 フレームだけ表示が乱れる可能性は否定できません（気になる場合は `STATUSLINE_LOGOS=off`）。
 
 ## ライセンス
