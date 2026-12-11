@@ -228,10 +228,13 @@ const AGY_TIMEOUT_MS = Number(process.env.STATUSLINE_AGY_TIMEOUT_MS) || 30000;
 // Antigravity CLI（agy）の実体。STATUSLINE_AGY_BIN は上書き用（空文字で機能ごと無効化）。
 // 既定は通常のインストール先、次に PATH。cmux が PATH の先頭に置く同名のラッパー（cmux のフックを
 // 入れてから本物へ渡すもの）は飛ばす。5 分ごとの取得のたびにフックの処理を挟む理由が無い。
+// Windows のインストール先は %LOCALAPPDATA%\agy\bin（2026-12-11 実測）。インストーラは PATH にも足すが、
+// インストールより前から動いている Claude Code の子には PATH の変更が届かないので、先に直接見る。
 function agyBinary() {
   if (process.env.STATUSLINE_AGY_BIN !== undefined) return process.env.STATUSLINE_AGY_BIN || null;
   const name = process.platform === 'win32' ? 'agy.exe' : 'agy';
   const cands = [path.join(os.homedir(), '.local', 'bin', name)];
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) cands.push(path.join(process.env.LOCALAPPDATA, 'agy', 'bin', name));
   for (const d of (process.env.PATH || '').split(path.delimiter)) {
     if (d && !/cmux\.app/i.test(d)) cands.push(path.join(d, name));
   }
@@ -260,9 +263,14 @@ function agyBinary() {
  * 戻り値はキャッシュへそのまま入れる状態。取れなかったときは前回の groups と lastSuccessAt を保ち、
  * status と lastAttemptAt だけを進める（statusline が古さとして出す）。agy が無く前回値も無ければ null。
  */
+// agy のログの出し先。macOS / Linux は /dev/null で捨てる。Windows の agy は --log-file の親ディレクトリを
+// 作ろうとするので、NUL デバイス（\\.\nul）を渡すと「mkdir \\.\nul」で起動前に失敗する（2026-12-11 実測）。
+// Windows だけ一時ディレクトリの固定のファイルへ向ける。実行のたびに上書きされるので増えない（実測 約 9KB）。
+const AGY_LOG = process.platform === 'win32' ? path.join(os.tmpdir(), 'claude-statusline-agy.log') : os.devNull;
+
 function runAgy(bin) {
   return new Promise((resolve) => {
-    execFile(bin, ['--log-file', os.devNull, 'usage', '--json'], {
+    execFile(bin, ['--log-file', AGY_LOG, 'usage', '--json'], {
       cwd: os.tmpdir(), timeout: AGY_TIMEOUT_MS, maxBuffer: 1 << 20, windowsHide: true,
     }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
   });

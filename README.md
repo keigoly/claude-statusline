@@ -2,11 +2,11 @@
 
 Claude Code の多段ステータスライン。カレントディレクトリ・Git・コンテキスト使用量・モデル・プラン枠に加え、**Antigravity（Google）の使用枠**と、**LLM ゲートウェイが OpenRouter へ外注した際の経路と残額**を表示します。
 
-Node の単一スクリプトで、依存パッケージはありません。描画時にネットワークへは触れません。
+Node のスクリプトだけで動き、依存パッケージはありません。描画時にネットワークへは触れません（外から取る値は、背景のプロセスが取ってキャッシュに置きます）。
 
 ![claude-statusline の表示例](./assets/statusline.png)
 
-> 上の画像は実画面のキャプチャではなく、**架空の値で作成したイメージ図**です。Antigravity の行と残額の行を分ける前（2026-12）の並びのままです。
+> 上の画像は実画面のキャプチャではなく、**架空の値を `statusline.cjs` に渡した実際の出力**を、端末に似せて描いたものです。
 > アイコンは既定の Nerd Font モードの見た目で、種類を問わず**すべて同じオレンジ `#FF6A00`** に統一しています（4・5 行目の先頭は、条件がそろえばロゴ画像になります。下の「ロゴ画像」）。
 > `STATUSLINE_ICONS=emoji` を指定すると、この位置が絵文字に置き換わります。
 
@@ -28,13 +28,13 @@ Node の単一スクリプトで、依存パッケージはありません。描
 前回の値がそのまま出続けてしまうので、**古くなった時点で値を薄く落とし、経過時間を赤で添えます**。
 
 ```
-󰜦 Max │ 5h 40% │ 7d 30% │ Fable 22% │ OR $12.3                  # 正常
-󰜦 Ultra │ 7d 30% │ Fable 22% │ OR $12.3                         # 正常（検証済みの Ultra は 5 時間枠が無いので 5h は出ない）
-󰜦 Max │ 5h 40% │ 7d 30% │ Fable 12% │  30時間前 (token 期限切れ・claude -p で復帰) │ OR $12.3   # 取得が止まっている
-󰜦 Ultra │ 7d 30% │ Fable 22% │ ログイン残り 3日 │ OR $12.3      # ログインの期限が近い（切れる前に claude auth login）
+󰜦 Max │ 5h 40% │ 7d 30% │ Fable 22%                     # 正常
+󰜦 Ultra │ 7d 30% │ Fable 22%                            # 正常（検証済みの Ultra は 5 時間枠が無いので 5h は出ない）
+󰜦 Max │ 5h 40% │ 7d 30% │ Fable 12% │  30時間前 (token 期限切れ・claude -p で復帰)   # 取得が止まっている
+󰜦 Ultra │ 7d 30% │ Fable 22% │ ログイン残り 3日         # ログインの期限が近い（切れる前に claude auth login）
 ```
 
-（上の例は残額を 4 行目に並べていた頃のもの。今は残額を 6 行目に分けています。）
+5 行目の Antigravity も同じ考え方で、取得が止まると薄く落ちて経過時間が付きます（下の「Antigravity の枠」）。
 
 プラン種別（Max ⇄ Ultra など）は既定 1 時間ごとに取り直すので、**プランを切り替えれば自動で追従します**。
 名前は Anthropic が返す表示名をそのまま使うため、**プランが改称されてもコードの変更なしで追従します**
@@ -60,6 +60,8 @@ Node の単一スクリプトで、依存パッケージはありません。描
 - Node.js 18 以降（グローバルの `fetch` と `AbortSignal.timeout` を使用）
 - macOS または Windows。プラン種別・週間枠の取得は Keychain を読みますが、**失敗したら `~/.claude/.credentials.json` に退避されたトークンへフォールバックする**ため、Keychain の無い Windows でも 4 行目まで出ます（実測: Windows 11 / Node 24 / Claude Code ネイティブ版）。Windows では Claude Code が `statusLine` を Git Bash の `sh` で実行するので、Git for Windows が要ります
 - Nerd Font（アイコン表示用。無い場合は `STATUSLINE_ICONS=emoji` で絵文字にフォールバック）
+- （任意）Antigravity CLI（`agy`）… 5 行目の Antigravity の枠に使います。macOS と Windows で確かめています
+- （任意）Ghostty … 4・5 行目の先頭をロゴ画像にするときに使います（cmux に内蔵のものを含む）
 
 ## インストール
 
@@ -108,7 +110,7 @@ echo '{"model":{"display_name":"Opus 5"},"effort":{"level":"xhigh"},"workspace":
 
 ### 5.（任意）OpenRouter 連携を有効にする
 
-素の状態では 4 行目の残額と 3 行目の矢印は出ません。使う場合は `settings.json` の `env` に足します。
+素の状態では 6 行目の残額と 3 行目の矢印は出ません。使う場合は `settings.json` の `env` に足します。
 
 ```json
 {
@@ -164,6 +166,36 @@ cp integrations/orca/statusline-orca.sh ~/.claude/statusline-orca.sh
 > Orca はスロットを譲って**フック自体を作らない**ので、連携を有効にしたい場合は一度
 > `statusLine` を外して Orca を再起動し、フックが生成されてからラッパーに差し替えてください。
 
+### 7.（任意）Antigravity の枠を出す
+
+Antigravity CLI（`agy`）をインストールし、引数なしで 1 回起動してサインインします。あとは何もしなくても、
+次の背景取得（既定 5 分ごと）から 5 行目が出ます。プラン名は `agy` から取れないので、出したい場合は `env` に書きます。
+
+```json
+{
+  "env": {
+    "STATUSLINE_AG_PLAN": "Pro"
+  }
+}
+```
+
+`agy` は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH` の順に探します。
+取れているかは、背景フェッチャを手で 1 回動かすと確認できます（`agy` の応答待ちで 5〜6 秒かかります）。
+
+```sh
+node usage-fetch.cjs
+node -e 'console.log(require(require("os").homedir() + "/.claude/statusline-usage-cache.json").antigravity)'
+```
+
+`status` が `ok` なら取れています。`not_logged_in` ならサインインが切れています。
+Windows では、SSH 越しに確かめると `agy` が資格情報マネージャーを読めず、ログイン済みでも `not_logged_in` になります。
+Windows の画面上の端末で確かめてください。
+
+### 8.（任意）ロゴ画像を出す
+
+Ghostty の中で使っているなら、4・5 行目の先頭を Claude と Antigravity のロゴ画像にできます。
+ロゴの PNG を用意して置くだけで、設定は要りません。作り方は下の「ロゴ画像」を参照してください。
+
 ## 設定
 
 すべて環境変数です。`settings.json` の `env` に書けます。**未設定でも動作し、該当機能が出ないだけです**（fail-open）。
@@ -186,7 +218,7 @@ cp integrations/orca/statusline-orca.sh ~/.claude/statusline-orca.sh
 | `RUNPOD_API_KEY` | 未設定 | RunPod 残額の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `NOVELAI_API_KEY` | 未設定 | Anlas 残高の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `STATUSLINE_AG_PLAN` | 未設定 | 5 行目の `AG` の後ろに出す Antigravity のプラン名（例: `Pro`）。`agy` からは取れないため手で書く |
-| `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
+| `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
 | `STATUSLINE_AGY_TIMEOUT_MS` | `30000` | `agy usage` を打ち切るまでの時間（ミリ秒） |
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty のときだけ、`on` で常に、`off` で出さない |
 | `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png`）を置くディレクトリ |
@@ -270,7 +302,7 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 - 値は**使用率**（`1 - remaining_fraction`）。色は他の枠と同じしきい値です。まだ使っていない枠にはリセット時刻が無いので、時刻を出しません。
   リセット時刻を過ぎた枠は、次の取得を待たずに 0% として出します。
 - **プラン名は `agy` の応答に含まれません。** `STATUSLINE_AG_PLAN` に書いた名前を `AG` の後ろに出します（未設定なら `AG` だけ）。
-- `agy` を実行するたびに増えるログファイルを避けるため、`--log-file /dev/null` を付けて実行します。
+- `agy` を実行するたびにログファイルが 1 つ増えるのを避けるため、macOS では `--log-file /dev/null` を付けて実行します。Windows の `agy` は NUL デバイスを受け付けないので、一時ディレクトリの `claude-statusline-agy.log` へ向けます（実行のたびに上書きされ、増えません）。
 - 取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます。ログインが切れているときだけ「agy 要ログイン」と理由を出します。
 
 ## ロゴ画像（4・5 行目の先頭）
@@ -300,6 +332,7 @@ Claude Code は statusline の出力から画像の命令を取り除くため�
 - **OAuth トークンのリフレッシュは自前ではしません。** Keychain のトークンが期限切れの間は背景取得を丸ごと見送ります（1 回も叩きません）。Claude Code の対話セッションは更新したトークンを Keychain に書き戻さないため、期限切れを見つけたら `claude -p 'ok' --model haiku` を 1 回だけ起動して本体に書き戻させます（最短 30 分間隔・haiku への極小の 1 往復。`STATUSLINE_CLAUDE_BIN=''` で無効化）。ログインそのものの期限（約 30 日・使っても延びません）は `claude -p` では直せないので、期限の 5 日前から 4 行目に `ログイン残り 3日` と出し、切れたあとは「ログイン期限切れ・claude auth login で復帰」と表示します。読むのは既定の保存先（`~/.claude` 側のログイン）だけです。`CLAUDE_CONFIG_DIR` で設定ディレクトリを分けていたり、`CLAUDE_CODE_OAUTH_TOKEN` で認証していたりしても、書き戻しの `claude -p` にはどちらも渡さず、ユーザー設定も読ませません（その `env` にしか無い値は届きません）。
 - **再描画はアイドル約 1fps・アクティブ約 3fps が上限**です（`refreshInterval` は整数秒のみ）。滑らかなアニメーションは構造的に実現できないため、配色は静的グラデーションを採用しています。
 - **truecolor 非対応の端末では色が近似表示**になります。
+- **Antigravity の枠は `agy usage --json` の出力に頼っています。** 形が保証された経路ではないので、`agy` の更新で形が変わると「応答形式の変化」と出て、値は最後に取れたまま薄く落ちます。
 - **ロゴ画像は Ghostty でしか確かめていません。** Kitty の画像方式（Unicode プレースホルダ）に対応した他の端末でも動く見込みですが、`STATUSLINE_LOGOS=on` で自己責任で有効にしてください。対応していない端末では豆腐（□）になります。
 - **ロゴ画像の送り手は、Claude Code の画面出力とは別に端末へ書き込みます。** 書き込みは 1 回 100 バイト台で、既定では 60 秒に 1 回です。Claude Code の大きな描画と重なった瞬間に 1 フレームだけ表示が乱れる可能性は否定できません（気になる場合は `STATUSLINE_LOGOS=off`）。
 

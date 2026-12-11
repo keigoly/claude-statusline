@@ -368,6 +368,18 @@ Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちて
 - 未ログインでは stderr に `Please sign in to view account usage…` を出して exit 1。ブラウザは開かない
 - cmux は `cmux.app/Contents/Resources/bin/agy` というラッパーを `PATH` に置く。これは飛ばして本物を探す
 
+### Windows で分かったこと (2026-12-11・Windows 11 / Node 24.12)
+
+- **`--log-file` に NUL デバイスを渡すと起動前に失敗する。** Node の `os.devNull` は Windows では `\\.\nul` で、
+  `agy` はログの親ディレクトリを作ろうとして `mkdir \\.\nul: The system cannot find the path specified` で終わる
+  （exit 1・stderr にサインインの文言が無いので、フェッチャは `error` と判定していた）。Windows だけ
+  `%TEMP%\claude-statusline-agy.log` へ向ける。2 回続けて実行しても大きさは約 9KB のままで、追記ではなく上書きされる
+- **インストール先は `%LOCALAPPDATA%\agy\bin\agy.exe`。** インストーラは `PATH` にも足すが、インストールより前から
+  動いている Claude Code の子には届かないので、`PATH` より先にこの場所を直接見る
+- **SSH 越しでは、ログイン済みでも `not_logged_in` になる。** `agy` のログに `OS credential manager unavailable
+  (A specified logon session does not exist…)` と `Using file-based token storage because SSH session detected` が出る。
+  SSH のログオンでは資格情報マネージャーを読めないため。Windows の 5 行目は、画面上の端末で動く Claude Code から確かめる
+
 ### キャッシュの形（`antigravity`・足しただけ）
 
 ```json
@@ -429,6 +441,20 @@ detached で起動する。送り手は見つけた端末と pid をマーカー
 `TERM_PROGRAM=ghostty` のときだけ（実機で確かめた端末がそれだけのため）。対応していない端末ではプレースホルダが
 豆腐になるので、自動では広げない。tmux の中では `TERM_PROGRAM=tmux` になるので出ない（tmux は素通しの設定が要るため）。
 ロゴの PNG はリポジトリに入れない（各社の商標）。無ければ記号に戻る。
+
+## README の画像 (`assets/statusline.png`)
+
+実画面のキャプチャは個人のパス・プラン・残額が写るので使わない。2026-12-11 から、**架空の値を本物の
+`statusline.cjs` に渡した出力**を HTML に写し、ヘッドレスの Chrome で撮っている（それまでは画像生成 AI で
+描いた図で、文字や色が実際の出力と食い違うことがあった）。
+
+1. 一時的な HOME に、架空の値のキャッシュ（`Max` / 5h 12% / 7d 31% / `Fable 2%`、Antigravity は
+   Gemini 5h 24%・7d 41%、残額は `OR $32.5` / `RP $12.3` / `Anlas 2400`）と、`~/src/my-project`（ブランチ `main`）
+   の git リポジトリを作る。外注の矢印用に `GLM 5.2 · Novita` の event を 1 行置く
+2. 時刻の表示が毎回同じになるよう、`Date` を固定する小さなスクリプトを `node -r` で先に読み込んで描く。
+   `STATUSLINE_LOGOS=off`（ロゴは商標なので画像に入れない）・`STATUSLINE_USAGE_TTL_SEC` を大きくして背景取得を起こさない
+3. 出力の SGR（`38;5;n`・`38;2;r;g;b`・`2`・`4`）を span の色に写し、JetBrainsMono Nerd Font で描いた HTML を
+   `--force-device-scale-factor=2` で撮る
 
 ## 主ツリーの運用違反表示 (2 行目)
 
