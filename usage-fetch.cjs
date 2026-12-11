@@ -28,6 +28,8 @@
  * 2026-11-06 追加: 2026-10-30 に Max 5x は Max、Max 20x は Ultra へ改称された。rate_limit_tier は
  *   default_claude_max_5x / _20x のまま変わらず、名前だけが変わった。表示名は同じ応答の
  *   organization.plan_display_name を planName へ写す（tier は識別子のまま残す）。
+ * 2026-12-11 追加: Antigravity（Google）の 5 時間枠と週次枠を `agy usage --json` から取り、
+ *   cache.antigravity へ載せる（後述 fetchAntigravity）。他の系統とは独立に取得する。
  *
  * 応答スキーマ（実測・2026-07 / Claude Code v2.1.210）:
  *   { five_hour:{utilization,resets_at}, seven_day:{...},
@@ -39,7 +41,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync, spawnSync } = require('node:child_process');
+const { execSync, execFile, spawnSync } = require('node:child_process');
 
 const CACHE = path.join(os.homedir(), '.claude', 'statusline-usage-cache.json');
 const LOCK = CACHE + '.lock';
@@ -220,6 +222,93 @@ async function fetchNovelAI() {
   } catch (_) { return null; }
 }
 
+// `agy usage` の待ち時間上限（ms）。実測 5〜6 秒。statusline 側のロック（90 秒）の内側に収める。
+const AGY_TIMEOUT_MS = Number(process.env.STATUSLINE_AGY_TIMEOUT_MS) || 30000;
+
+// Antigravity CLI（agy）の実体。STATUSLINE_AGY_BIN は上書き用（空文字で機能ごと無効化）。
+// 既定は通常のインストール先、次に PATH。cmux が PATH の先頭に置く同名のラッパー（cmux のフックを
+// 入れてから本物へ渡すもの）は飛ばす。5 分ごとの取得のたびにフックの処理を挟む理由が無い。
+function agyBinary() {
+  if (process.env.STATUSLINE_AGY_BIN !== undefined) return process.env.STATUSLINE_AGY_BIN || null;
+  const name = process.platform === 'win32' ? 'agy.exe' : 'agy';
+  const cands = [path.join(os.homedir(), '.local', 'bin', name)];
+  for (const d of (process.env.PATH || '').split(path.delimiter)) {
+    if (d && !/cmux\.app/i.test(d)) cands.push(path.join(d, name));
+  }
+  for (const c of cands) {
+    try { fs.accessSync(c, fs.constants.X_OK); return c; } catch (_) {}
+  }
+  return null;
+}
+
+/**
+ * Antigravity の枠（2026-12-11 追加・agy 1.5.28 で実測）。
+ *
+ * `agy usage --json` は次の形を返す。枠はモデルのグループごとに 5 時間枠と週次枠の 2 本で、
+ * グループ内のモデルはその 2 本を共有する（Gemini 系と Claude・GPT 系の 2 グループ）。
+ *   { status:"SUCCESS", command:{ name:"usage", data:{ groups:[
+ *       { name:"Gemini Models", buckets:[
+ *           { window:"weekly", remaining_fraction:0.99, reset_time:"2026-12-17T21:03:04Z" },
+ *           { window:"5h",     remaining_fraction:0.97, reset_time:"2026-12-11T02:03:04Z" } ] },
+ *       { name:"Claude and GPT models", buckets:[ { window:"weekly", remaining_fraction:1 }, ... ] } ] } } }
+ * 値は「残り」の割合。Claude の行と向きをそろえるため、ここで使用率（%）へ直す。使っていない枠には
+ * reset_time が付かない。プラン名（Pro など）はこの応答にもローカルのファイルにも無い。
+ *
+ * `--log-file` を渡さないと、起動のたびに ~/.gemini/antigravity-cli/log/ へログが 1 つ増える
+ * （5 分ごとの取得では 1 日 288 個）。os.devNull へ捨てる。
+ *
+ * 戻り値はキャッシュへそのまま入れる状態。取れなかったときは前回の groups と lastSuccessAt を保ち、
+ * status と lastAttemptAt だけを進める（statusline が古さとして出す）。agy が無く前回値も無ければ null。
+ */
+function runAgy(bin) {
+  return new Promise((resolve) => {
+    execFile(bin, ['--log-file', os.devNull, 'usage', '--json'], {
+      cwd: os.tmpdir(), timeout: AGY_TIMEOUT_MS, maxBuffer: 1 << 20, windowsHide: true,
+    }, (err, stdout, stderr) => resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') }));
+  });
+}
+
+async function fetchAntigravity(prev, nowSec) {
+  const keep = (status) => {
+    if (!prev) return status === 'not_installed' ? null : { groups: [], lastSuccessAt: null, lastAttemptAt: nowSec, status };
+    return Object.assign({}, prev, { lastAttemptAt: nowSec, status });
+  };
+  const bin = agyBinary();
+  if (!bin) return keep('not_installed');
+
+  const { err, stdout, stderr } = await runAgy(bin);
+  const said = `${stdout}\n${stderr}`;
+  // ログインしていないときの文言は 1.5.28 のバイナリにある "Not currently signed in." を基準にする。
+  const loginHint = /not (currently )?signed in|sign in|log ?in|unauthenticated|credentials/i;
+  if (err) {
+    if (err.code === 'ENOENT') return keep('not_installed');
+    if (err.killed) return keep('timeout');
+    return keep(loginHint.test(said) ? 'not_logged_in' : 'error');
+  }
+  let j;
+  try { j = JSON.parse(stdout); } catch (_) { return keep(loginHint.test(said) ? 'not_logged_in' : 'schema'); }
+  const groups = j && j.command && j.command.data && j.command.data.groups;
+  if (!j || j.status !== 'SUCCESS' || !Array.isArray(groups)) {
+    return keep(loginHint.test(said) ? 'not_logged_in' : 'schema');
+  }
+  const out = [];
+  for (const g of groups) {
+    const name = cleanPlanName(g && g.name); // 制御文字を落とす（statusline がそのまま端末へ出すため）
+    const buckets = [];
+    for (const b of (g && Array.isArray(g.buckets) ? g.buckets : [])) {
+      if (!b || typeof b.remaining_fraction !== 'number') continue;
+      const win = cleanPlanName(b.window);
+      if (!win) continue;
+      const used = Math.min(100, Math.max(0, (1 - b.remaining_fraction) * 100));
+      buckets.push({ window: win, used: Math.round(used * 10) / 10, resetsAt: toEpochSec(b.reset_time || null) });
+    }
+    if (name && buckets.length) out.push({ name, buckets });
+  }
+  // 成功なのに 1 件も読めない ＝ 先方の形が変わった。前回値を捨てると「枠が無い」のと見分けが付かない。
+  if (!out.length) return keep('schema');
+  return { groups: out, lastSuccessAt: nowSec, lastAttemptAt: nowSec, status: 'ok' };
+}
+
 /**
  * Claude Code の OAuth 資格情報を読む（読むだけ・書かない）。
  *
@@ -390,17 +479,20 @@ async function main() {
   const prev = readCache();
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // 課金元は Anthropic 側の成否と独立に取る（片方が落ちても他方は出続ける）。
-  const [or, rp, nai] = await Promise.all([
+  // 課金元と Antigravity は Anthropic 側の成否と独立に取る（片方が落ちても他方は出続ける）。
+  const [or, rp, nai, ag] = await Promise.all([
     fetchOpenRouter(), fetchRunPod(), fetchNovelAI(),
+    fetchAntigravity(prev && prev.antigravity, nowSec),
   ]);
 
   // Anthropic の結果を載せる土台。前回値を引き継いだうえで残額だけ今回値で上書きする。
   // 今回取れなければ前回値を残す（残額は緩やかにしか動かないため、欠落より鮮度落ちを選ぶ）。
+  // antigravity は失敗時も前回値を中に保った状態が返るので、そのまま入れる。
   const base = Object.assign({}, prev || {}, {
     openrouter: or || (prev && prev.openrouter) || null,
     runpod: rp || (prev && prev.runpod) || null,
     novelai: nai || (prev && prev.novelai) || null,
+    antigravity: ag,
   });
 
   // ---- Anthropic 側だけが持つ取得スケジュール ----
