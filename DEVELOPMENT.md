@@ -9,6 +9,7 @@
 | `statusline.cjs` | 本体。Claude Code が各描画で **stdin に JSON** を渡して実行し、**標準出力がそのままステータス行**になる。git を 1 回叩く以外は I/O をローカルファイルに限る |
 | `usage-fetch.cjs` | 背景フェッチャ。ネットワークへ出るのはこのプロセスだけ。結果をキャッシュへ atomic に書く |
 | `logo-send.cjs` | ロゴ画像の送り手（2026-12-11）。本体が detached で起動し、Claude Code の端末へ画像の命令を書く。ネットワークには出ない |
+| `logo-send-win.ps1` | 送り手の Windows 用の下請け（2026-12-12）。Claude Code 本体のコンソールへ `AttachConsole` でつなぎ、受け取った命令を書く |
 
 キャッシュは `~/.claude/statusline-usage-cache.json`。
 
@@ -441,8 +442,7 @@ detached で起動する。送り手は見つけた端末と pid をマーカー
 `TERM_PROGRAM=ghostty` のときと、`TERM_PROGRAM=Orca` で `ORCA_IMAGE_PROTOCOL=kitty` のとき（下の「Orca でのロゴ」）。
 対応していない端末ではプレースホルダが豆腐になるので、確かめていない端末へは自動では広げない。
 tmux の中では `TERM_PROGRAM=tmux` になるので出ない（tmux は素通しの設定が要るため）。
-Windows では出さない。送り手は `ps` と `/dev/tty*` で端末を探すので、Windows では画像が届かず、
-プレースホルダだけが届いて 2 マスが空白になる（Orca はプレースホルダの字形を隠す）。
+Windows では、Orca の条件に加えて `CLAUDE_PID` があるときだけ出す（下の「Windows でのロゴ」）。
 ロゴの PNG はリポジトリに入れない（各社の商標）。無ければ記号に戻る。
 
 ### Orca でのロゴ (2026-12-12)
@@ -460,6 +460,28 @@ Orca（1.4.277 / 1.4.304）の端末は xterm.js で、画像のアドオンが 
 - `ORCA_IMAGE_PROTOCOL=kitty` は、Orca が画像の方式を有効にしてエージェントを起動したときに子へ渡す。
   Orca のエージェントとして起動した Claude Code には付くが、普通のターミナルのペインには付かなかった。
   付いていないペインで手で起動した Claude Code では、記号のまま（`STATUSLINE_LOGOS=on` で強制できる）
+
+### Windows でのロゴ (2026-12-12)
+
+最初は Windows では出さないことにしていた（12-12 午前）。送り手は `ps` と `/dev/tty*` で Claude Code の端末を
+探すが、Windows にはどちらも無く、プレースホルダだけが届いて 2 マスが空白になったため。実機（Windows 11・
+Orca 1.4.304）で次の 3 つを確かめて、Orca の中では出すようにした。
+
+1. **Kitty の命令は ConPTY を素通しする。** Orca の Windows の端末は、同梱の ConPTY（OpenConsole 1.23）を通る。
+   ペインの中から `t=f` の命令とプレースホルダを書くと、ロゴが描かれた（目で確認）。問い合わせ（`a=q`）にも
+   Orca が `OK` を返した
+2. **別のプロセスから Claude Code のコンソールへ書ける。** Windows には端末のファイルが無いので、
+   `FreeConsole` → `AttachConsole(<pid>)` → `CreateFile("CONOUT$")` → `WriteFile` でつなぐ。Node だけでは
+   この API を呼べないので、Windows に必ずある PowerShell 5.1 の `Add-Type` で呼ぶ（`logo-send-win.ps1`）。
+   detached の送り手から下請けを起動して書き、問い合わせに `OK` が返ることで、命令が Orca まで届くのを確かめた。
+   1 回 0.4 秒前後（PowerShell の起動と `Add-Type` の分）。送り手は detached なので描画は待たない
+3. **Claude Code は statusline に `CLAUDE_PID` を渡す。** statusline は Git Bash の `sh` から起動されるので、
+   親（`process.ppid`）は `sh` で、送り手が動くころには終わっている。つなぐ先は `CLAUDE_PID`（Claude Code 本体）。
+   `CLAUDE_PID` が無いと書く先が分からないので、そのときは出さない
+
+Windows では端末を探さないので、マーカーの `tty` は `null` になる。写し（`%TEMP%\claude-statusline-logos\img\`）は
+macOS と同じく一時フォルダにあり、Orca の制限（作業フォルダか一時フォルダ）に収まる。Windows Terminal などの
+ほかの端末は確かめていないので、自動では出さない。
 
 ## README の画像 (`assets/statusline.png`)
 
@@ -687,6 +709,25 @@ echo "{\"pid\":$$,\"tty\":\"$S/tty\",\"sentAt\":0}" > $S/m/sess
 node logo-send.cjs 1 $S/m/sess "6029313:$HOME/.claude/statusline-logos/claude.png"
 ls -la $S/m/img/    # 元と同じ大きさ・更新時刻の claude.png
 # $S/tty の命令の base64 を戻すと $S/m/img/claude.png になっている
+```
+
+Windows の送り手は、Orca のペインで次を動かすと確かめられる（自分の pid を `CLAUDE_PID` の代わりに渡す）。
+画面の 2 行の先頭にロゴが出て、`logo-send exit=0` とマーカーの中身（`"tty":null`）が表示されれば通っている。
+
+```js
+// node win-logo-test.js（Orca の Windows のペインで）
+const { spawn } = require('child_process'), path = require('path'), os = require('os'), fs = require('fs');
+const repo = 'C:\\path\\to\\claude-statusline';
+const cell = (c) => '\u{10EEEE}\u0305' + (c ? '\u030D' : '\u0305');
+const ph = (id) => `\x1b[38;2;${(id >> 16) & 255};${(id >> 8) & 255};${id & 255}m${cell(0)}${cell(1)}\x1b[0m`;
+console.log(ph(0x5C0001) + 'Claude'); console.log(ph(0x5C0002) + 'Antigravity');
+const marker = path.join(os.tmpdir(), 'claude-statusline-logos', 'win-test');
+fs.mkdirSync(path.dirname(marker), { recursive: true });
+const src = path.join(os.homedir(), '.claude', 'statusline-logos');
+spawn(process.execPath, [path.join(repo, 'logo-send.cjs'), String(process.pid), marker,
+  `${0x5C0001}:${path.join(src, 'claude.png')}`, `${0x5C0002}:${path.join(src, 'antigravity.png')}`],
+{ detached: true, stdio: 'ignore', windowsHide: true })
+  .on('exit', (code) => { console.log('logo-send exit=' + code, fs.readFileSync(marker, 'utf8')); setTimeout(() => {}, 60000); });
 ```
 
 ## Orca との併存 (2026-09-22)

@@ -112,9 +112,9 @@ function logosEnabled() {
   if (m === 'on') return true;
   // auto は実機で確かめた端末だけ。Ghostty（cmux 内蔵を含む）と、Kitty の画像方式を有効にした Orca。
   // Orca は画像の方式を有効にしたときだけ、子へ ORCA_IMAGE_PROTOCOL=kitty を渡す（1.4.277 / 1.4.304 で確認）。
-  // Windows では出さない。送り手が端末を探す方法（ps と /dev/tty*）が無く、プレースホルダだけが届くと
-  // その 2 マスが空白になるため（2026-12-12）。
-  if (process.platform === 'win32') return false;
+  // Windows（Orca）では、送り手が Claude Code 本体（CLAUDE_PID）のコンソールへつないで書く（logo-send-win.ps1）。
+  // CLAUDE_PID が無いと書く先が分からず、プレースホルダだけが届いて 2 マスが空白になるので出さない（2026-12-12）。
+  if (process.platform === 'win32' && !/^\d+$/.test(process.env.CLAUDE_PID || '')) return false;
   const tp = process.env.TERM_PROGRAM || '';
   if (/^ghostty$/i.test(tp)) return true;
   return /^orca$/i.test(tp) && process.env.ORCA_IMAGE_PROTOCOL === 'kitty';
