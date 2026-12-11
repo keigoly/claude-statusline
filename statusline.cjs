@@ -5,11 +5,15 @@
  *   2) [repo] リポジトリ名 │ [branch] ブランチ [→ 作業中の worktree のブランチ]
  *        主ツリーが既定ブランチ(main)以外 / linked worktree が既定ブランチを保持 なら赤＋警告記号
  *   3) [ctx] コンテキスト使用量バー │ [model] モデル/工数(effort) [→ このセッションの外注先 · 配信事業者]
- *   4) [rate] プラン種別 │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) │
- *        モデル別週間枠 [[stale] 経過時間] │ OR/RP/Anlas 残額   ← Pro/Max/Ultra のみ・初回応答後に出現
+ *   4) [Claude] プラン種別 │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) │
+ *        モデル別週間枠 [[stale] 経過時間]   ← Pro/Max/Ultra のみ・初回応答後に出現
  *        5h は 5 時間枠のあるプランだけ（検証済みの Ultra には無い）
  *        プラン種別とモデル別週間枠は背景取得。古い間は薄く落として経過時間を赤で添える
- *   5) [pr] PR #番号
+ *   5) [Antigravity] AG プラン │ グループごとの 5h・7d 使用率 ([reset] リセット) [[stale] 経過時間]
+ *        agy usage の背景取得。agy が無い・一度も取れていなければ行ごと出ない
+ *   6) [wallet] OR/RP/Anlas 残額（2026-12-11 に 4 行目から移した）
+ *   7) [pr] PR #番号
+ *   4・5 行目の先頭は、Ghostty でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
  *
  * stdin: Claude Code が渡す JSON（https://code.claude.com/docs/en/statusline 準拠）。
  *   model.display_name … 現在セッションのモデル
@@ -48,10 +52,12 @@ const ICONS = {
     inflight: '\u{22EF}', // ⋯ (生成中。route と同じく等幅で必ず出る字形に限る)
     warn:   '\u{F071}',  //  (warning triangle。運用違反の印)
     stale:  '\u{F017}',  //  (clock。背景取得が止まって値が古い印)
+    ag:     '\u{F14DE}', // 󱓞 (rocket launch。Antigravity の行。ロゴ画像を出せないときの代わり)
+    wallet: '\u{F0584}', // 󰖄 (wallet。残額の行)
   },
   emoji: {
     folder: '📁', repo: '🐙', branch: '🌿', ctx: '🧠', model: '💪', rate: '💰', pr: 'PR', reset: '🔄',
-    route: '→', inflight: '⋯', warn: '⚠', stale: '🕒',
+    route: '→', inflight: '⋯', warn: '⚠', stale: '🕒', ag: '🚀', wallet: '👛',
   },
 };
 const I = ICONS[ICON_SET] || ICONS.nerd;
@@ -75,6 +81,94 @@ const paint = (s, c) => `${c}${s}${C.reset}`;
 const SEP = ` ${C.gray}│${C.reset} `;
 // アイコンはオレンジで統一
 const ic = (g) => `${C.orange}${g}${C.reset}`;
+
+// ---- ロゴ画像（Kitty の画像方式・Unicode プレースホルダ・2026-12-11）----
+//
+// Claude の行と Antigravity の行の先頭に、記号ではなくロゴ画像を出す。仕組みは 2 段ある。
+//   ① 画像の本体は、背景の送り手（logo-send.cjs）が端末へ直接送る。送るのはファイルの場所だけ
+//      （Kitty の t=f）なので、1 回 100 バイト台で済む
+//   ② 本体は、送ってある画像を指す「プレースホルダ文字」を出すだけ。U+10EEEE に位置を表す結合文字を
+//      付けたもので、前景色が画像の番号になる。端末はその 2 マスに画像を描く
+// 本体の stdout に画像の命令を混ぜる方法は使えない。Claude Code が取り除く（2026-12-11 実測・本体 2.1.345）。
+// プレースホルダ文字のほうは取り除かれずに端末まで届く。/dev/tty を開く方法も使えない。Claude Code は
+// ステータスラインを制御端末なしで起動する（ENXIO）。送り手は親をたどって本体の端末を見つけて書く。
+//
+// 出すのは、端末が Ghostty（cmux 内蔵のものを含む）で、ロゴの PNG が置いてあるときだけ。
+// それ以外は従来の Nerd Font の記号に戻る。Kitty の画像方式を知らない端末では、プレースホルダ文字が
+// 豆腐（□）になるため。ロゴの PNG はリポジトリに入れない（各社の商標のため。置き場所は README）。
+const LOGO_DIR = process.env.STATUSLINE_LOGO_DIR || path.join(os.homedir(), '.claude', 'statusline-logos');
+// 画像の番号。同じ端末でほかのプログラムが使う番号と重ならないよう、大きめの固定値にする。
+const LOGOS = {
+  claude:      { id: 0x5C0001, file: 'claude.png' },
+  antigravity: { id: 0x5C0002, file: 'antigravity.png' },
+};
+// 画像を送り直す間隔（秒）。端末が画像を捨てる条件（画面の全消去・リセットなど）をすべては
+// 確かめていないため、送ってあるはずでも一定時間ごとに送り直す（消えても最長この時間で戻る）。
+const LOGO_RESEND_SEC = Number(process.env.STATUSLINE_LOGO_RESEND_SEC) || 60;
+function logosEnabled() {
+  const m = (process.env.STATUSLINE_LOGOS || 'auto').toLowerCase();
+  if (m === 'off') return false;
+  if (m === 'on') return true;
+  return /^ghostty$/i.test(process.env.TERM_PROGRAM || ''); // 実機で確かめたのは Ghostty だけ
+}
+function logoFile(name) {
+  const l = LOGOS[name];
+  if (!l) return null;
+  const f = path.join(LOGO_DIR, l.file);
+  try { fs.accessSync(f, fs.constants.R_OK); return f; } catch (_) { return null; }
+}
+// ロゴを出せるならプレースホルダ文字（2 マス）、出せないなら null（呼び出し側が記号に戻す）。
+// 結合文字は Kitty の対応表の先頭 2 つ（U+0305 = 0、U+030D = 1）で、行 0 の列 0・列 1 を表す。
+function logo(name) {
+  if (!logosEnabled() || !logoFile(name)) return null;
+  const id = LOGOS[name].id;
+  const cell = (col) => '\u{10EEEE}\u0305' + (col ? '\u030D' : '\u0305');
+  return `\x1b[38;2;${(id >> 16) & 255};${(id >> 8) & 255};${id & 255}m${cell(0)}${cell(1)}${C.reset}`;
+}
+// 行頭の印。ロゴがあればロゴ、無ければ記号と空白。
+// ロゴの 2 マスは「記号 1 マス + 空白 1 マス」と同じ幅なので、後ろに空白を足さない。足すと、その行だけ
+// 文字が 1 マス右へずれる（2026-12-11 に実機で指摘）。絵文字は 2 マスなので、そのときだけ空白を足して揃える。
+// ロゴの PNG は 2 マスの枠より横長に作り、左寄せで置く（README「ロゴ画像」）。正方形のままだと、端末が
+// 2 マスの中央に大きく描くので、ほかの行の記号より右に出る。
+function lead(name, icon) {
+  const l = logo(name);
+  if (!l) return `${ic(icon)} `;
+  return ICON_SET === 'emoji' ? `${l} ` : l;
+}
+// 送り直しの時期なら、送り手を detached で起動する（描画はブロックしない）。
+// 時期の判定はセッションごとのマーカーの mtime。送り手が見つけた端末もマーカーに残り、
+// 2 回目からは親をたどる ps を省く。マーカーは一時ディレクトリに置く（端末と同じく使い捨て）。
+function maybeSendLogos(sessionId) {
+  if (!logosEnabled()) return;
+  const specs = [];
+  for (const name of Object.keys(LOGOS)) {
+    const f = logoFile(name);
+    if (f) specs.push(`${LOGOS[name].id}:${f}`);
+  }
+  if (!specs.length) return;
+  const dir = path.join(os.tmpdir(), 'claude-statusline-logos');
+  const marker = path.join(dir, String(sessionId || 'nosession').replace(/[^A-Za-z0-9_-]/g, '_'));
+  try { if (Date.now() - fs.statSync(marker).mtimeMs < LOGO_RESEND_SEC * 1000) return; } catch (_) {}
+  // 先に mtime を進めて、送り手が終わるまでの描画で何度も起動しないようにする
+  // （中身は送り手が書いた端末の記録なので、上書きせず時刻だけ触る）。
+  const now = new Date();
+  try { fs.utimesSync(marker, now, now); }
+  catch (_) {
+    try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(marker, ''); } catch (__) { return; }
+  }
+  try {
+    const { spawn } = require('node:child_process');
+    const sender = path.join(path.dirname(fs.realpathSync(__filename)), 'logo-send.cjs');
+    // 起点は Claude Code 本体の pid（本体が子へ渡す CLAUDE_PID）。自分の親（sh）を起点にすると、
+    // 送り手が ps を叩く頃には親がもう終わっていて、たどれないことがある（2026-12-11 に再現）。
+    // CLAUDE_PID の無い本体では自分の親から試す。
+    const start = /^\d+$/.test(process.env.CLAUDE_PID || '') ? process.env.CLAUDE_PID : String(process.ppid);
+    const p = spawn(process.execPath, [sender, start, marker, ...specs],
+      { detached: true, stdio: 'ignore', windowsHide: true });
+    p.on('error', () => {});
+    p.unref();
+  } catch (_) {}
+}
 
 // 工数(effort)ごとの色: low=白 / medium=青 / high=緑 / xhigh=赤 / max=金
 const EFFORT_COLOR = {
@@ -560,6 +654,62 @@ function renderScoped(b, stale) {
   return `${nm} ${paint(pct, barColor(b.percent))}`;
 }
 
+// ---- Antigravity の枠（5 行目・2026-12-11）----
+// 値は背景フェッチャが `agy usage --json` から取ってキャッシュの antigravity に置いたもの。
+// 枠はモデルのグループごとに 5 時間枠と週次枠があり、グループ内のモデルが共有する。
+// Antigravity で Claude を使うと減るのはここ（Claude・GPT 系）で、4 行目の Claude Code の枠とは別勘定。
+
+// グループ名 → 表示名。"Gemini Models" → "Gemini"、"Claude and GPT models" → "Claude/GPT"。
+// 対応表にせず機械的に縮める（グループが増えても壊れないように）。
+function agGroupLabel(name) {
+  const s = String(name || '').replace(/\s+models?$/i, '').replace(/\s+and\s+/gi, '/').trim();
+  return s || String(name || '');
+}
+// 放っておいても直らない失敗だけ理由を出す（Anthropic 側の STALE_REASON と同じ考え方）。
+const AG_STALE_REASON = { not_logged_in: 'agy 要ログイン', schema: '応答形式の変化' };
+const AG_WINDOW_ORDER = { '5h': 0, weekly: 1 };
+
+function renderAntigravity(ag) {
+  if (!ag || ag.status === 'not_installed' || !Array.isArray(ag.groups) || !ag.groups.length) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const age = ag.lastSuccessAt ? Math.max(0, nowSec - ag.lastSuccessAt) : null;
+  const stale = age == null || age >= STALE_SEC;
+  // プラン名は agy の応答にもローカルのファイルにも無い。設定で名乗ったものを出す（無ければ "AG" だけ）。
+  const plan = (process.env.STATUSLINE_AG_PLAN || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
+  const label = plan ? `AG ${plan}` : 'AG';
+  const seg = [stale ? `${C.dim}${label}${C.reset}` : `${C.gold}${label}${C.reset}`];
+  for (const g of ag.groups) {
+    if (!g || !Array.isArray(g.buckets)) continue;
+    const buckets = g.buckets.filter((b) => b && typeof b.used === 'number')
+      .sort((a, b) => (AG_WINDOW_ORDER[a.window] ?? 9) - (AG_WINDOW_ORDER[b.window] ?? 9));
+    const parts = [];
+    for (const b of buckets) {
+      const win = b.window === 'weekly' ? '7d' : b.window;
+      // リセット時刻を過ぎた枠は全量に戻っている（agy の説明文 "it will fully refresh in …"）。
+      // キャッシュは最大 5 分古いので、そのあいだ前の窓の値を出し続けないよう 0 として扱う。
+      const passed = !!(b.resetsAt && b.resetsAt <= nowSec);
+      const used = passed ? 0 : Math.round(b.used);
+      if (stale) { parts.push(`${win} ${used}%`); continue; }
+      let s = `${win} ${paint(used + '%', barColor(used))}`;
+      if (b.resetsAt && !passed) {
+        s += ` ${C.dim}(${ic(I.reset)}${C.dim} ${win === '5h' ? fmtTime(b.resetsAt) : fmtDateTime(b.resetsAt)})${C.reset}`;
+      }
+      parts.push(s);
+    }
+    if (!parts.length) continue;
+    const name = agGroupLabel(g.name);
+    // 古い間は色と sheen を捨てて薄く落とす（4 行目と同じ。色が付いていると今の値に見える）。
+    seg.push(stale ? `${C.dim}${name} ${parts.join(' · ')}${C.reset}`
+                   : `${paint(name, C.teal)} ${parts.join(` ${C.gray}·${C.reset} `)}`);
+  }
+  if (seg.length < 2) return null;
+  if (stale && age != null) {
+    const why = AG_STALE_REASON[ag.status];
+    seg.push(`${ic(I.stale)} ${paint(fmtAge(age) + '前', C.red)}${why ? ` ${C.dim}(${why})${C.reset}` : ''}`);
+  }
+  return `${lead('antigravity', I.ag)}${seg.join(SEP)}`;
+}
+
 function render(data) {
   const home = process.env.HOME || '';
   const ws = data.workspace || {};
@@ -672,18 +822,26 @@ function render(data) {
     if (an && an.status === 'token_expired' && an.refresh && an.refresh.result === 'refresh_token_expired') why = 'ログイン期限切れ・claude auth login で復帰';
     seg4.push(`${ic(I.stale)} ${paint(fmtAge(age) + '前', C.red)}${why ? ` ${C.dim}(${why})${C.reset}` : ''}`);
   }
+  if (seg4.length) lines.push(`${lead('claude', I.rate)}${seg4.join(SEP)}`);
+
+  // 5) Antigravity（agy が無い・一度も取れていなければ行ごと出ない）
+  const agLine = renderAntigravity(usage && usage.antigravity);
+  if (agLine) lines.push(agLine);
+
+  // 6) 残額（2026-12-11 に 4 行目から移した。4 行目はプランの枠だけにする）
+  const seg6 = [];
   // OpenRouter 残額（背景キャッシュ由来）。min(クレジット残高, キー期間上限残) = 実際に使い切れる額。
   // 着色は balanceColor（残額の絶対値）。使用率ではなく「あと何ドル使えるか」で危険度が決まるため。
   const or = usage && usage.openrouter;
   if (or && typeof or.remaining === 'number') {
-    seg4.push(`OR ${paint(fmtUsd(or.remaining), balanceColor(or.remaining))}`);
+    seg6.push(`OR ${paint(fmtUsd(or.remaining), balanceColor(or.remaining))}`);
   }
   // RunPod 残額。純粋なプリペイドで上限の概念が無いため、％ではなく実額の絶対値で着色する。
   // ここが枯れると画像生成が全停止し、ネットワークボリューム（=モデル）ごと失われ得るので、
   // 残額は常に見えている方がよい。しきい値は OpenRouter と共通（balanceColor）。
   const rp = usage && usage.runpod;
   if (rp && typeof rp.balance === 'number') {
-    seg4.push(`RP ${paint(fmtUsd(rp.balance), balanceColor(rp.balance))}`);
+    seg6.push(`RP ${paint(fmtUsd(rp.balance), balanceColor(rp.balance))}`);
   }
   // NovelAI の Anlas 残高。**USD ではないので balanceColor は使えない**
   // （あちらはドルの絶対額に合わせたしきい値）。Opus の月間付与 10,000 を基準に、
@@ -703,11 +861,11 @@ function render(data) {
       label = `Anlas ${paint(String(total), anlasColor(total))}`;
       if (nai.anlas <= 0 && purchased > 0) label += paint('(購入分)', C.yellow);
     }
-    seg4.push(label);
+    seg6.push(label);
   }
-  if (seg4.length) lines.push(`${ic(I.rate)} ${seg4.join(SEP)}`);
+  if (seg6.length) lines.push(`${ic(I.wallet)} ${seg6.join(SEP)}`);
 
-  // 5) PR
+  // 7) PR
   if (pr && pr.number) {
     lines.push(`${ic(I.pr)} ${C.yellow}${C.underline}#${pr.number}${C.reset}`);
   }
@@ -722,7 +880,9 @@ process.stdin.on('end', () => {
   try { maybeRefreshUsage(); } catch (_) {} // TTL 超過時のみ背景取得を起動（detached・非ブロッキング）
   let out;
   try {
-    out = render(JSON.parse(input || '{}'));
+    const data = JSON.parse(input || '{}');
+    try { maybeSendLogos(data.session_id); } catch (_) {} // ロゴ画像の送り直し（detached・非ブロッキング）
+    out = render(data);
   } catch (_) {
     // フォールバック（ステータス行を空にしない）
     out = `${ic(I.folder)} ${abbrevHome(process.env.PWD || '.', process.env.HOME || '')}`;
