@@ -364,6 +364,8 @@ Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちて
   Antigravity の Claude の枠は Claude Code（4 行目）の枠とは別勘定
 - **プラン名（Pro など）は応答に無い。** ローカルのファイルにもログにも無く、取れるのは非公開 API だけだったので、
   `STATUSLINE_AG_PLAN` で手で名乗る形にした
+- 使わないグループは `STATUSLINE_AG_HIDE`（表示名か元の名前・カンマ区切り）で表示から外す（2026-12-12）。
+  外すのは表示だけで、背景フェッチャはキャッシュに全グループを書き続ける（キャッシュはほかのツールも読むため）
 - `agy` は実行のたびに `~/.gemini/antigravity-cli/log` へログファイルを 1 つ作る。5 分ごとに増えないよう、
   `--log-file /dev/null` を付ける（付けると増えないことを実行の前後で数えて確認した）
 - 未ログインでは stderr に `Please sign in to view account usage…` を出して exit 1。ブラウザは開かない

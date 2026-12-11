@@ -676,6 +676,10 @@ function agGroupLabel(name) {
 // 放っておいても直らない失敗だけ理由を出す（Anthropic 側の STALE_REASON と同じ考え方）。
 const AG_STALE_REASON = { not_logged_in: 'agy 要ログイン', schema: '応答形式の変化' };
 const AG_WINDOW_ORDER = { '5h': 0, weekly: 1 };
+// 出さないグループ（2026-12-12）。表示名（"Claude/GPT"）か agy の元の名前を、カンマ区切りで書く。大文字小文字は問わない。
+// キャッシュには全グループを残し、表示だけを絞る（ほかのツールも読むため）。
+const AG_HIDE = new Set((process.env.STATUSLINE_AG_HIDE || '').split(',')
+  .map((s) => s.trim().toLowerCase()).filter(Boolean));
 
 function renderAntigravity(ag) {
   if (!ag || ag.status === 'not_installed' || !Array.isArray(ag.groups) || !ag.groups.length) return null;
@@ -688,6 +692,8 @@ function renderAntigravity(ag) {
   const seg = [stale ? `${C.dim}${label}${C.reset}` : `${C.gold}${label}${C.reset}`];
   for (const g of ag.groups) {
     if (!g || !Array.isArray(g.buckets)) continue;
+    const name = agGroupLabel(g.name);
+    if (AG_HIDE.has(name.toLowerCase()) || AG_HIDE.has(String(g.name || '').trim().toLowerCase())) continue;
     const buckets = g.buckets.filter((b) => b && typeof b.used === 'number')
       .sort((a, b) => (AG_WINDOW_ORDER[a.window] ?? 9) - (AG_WINDOW_ORDER[b.window] ?? 9));
     const parts = [];
@@ -705,7 +711,6 @@ function renderAntigravity(ag) {
       parts.push(s);
     }
     if (!parts.length) continue;
-    const name = agGroupLabel(g.name);
     // 古い間は色と sheen を捨てて薄く落とす（4 行目と同じ。色が付いていると今の値に見える）。
     seg.push(stale ? `${C.dim}${name} ${parts.join(' · ')}${C.reset}`
                    : `${paint(name, C.teal)} ${parts.join(` ${C.gray}·${C.reset} `)}`);
