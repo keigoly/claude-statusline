@@ -179,6 +179,8 @@ Antigravity CLI（`agy`）をインストールし、引数なしで 1 回起動
 }
 ```
 
+使わないグループの枠は `STATUSLINE_AG_HIDE` で隠せます（例: `"STATUSLINE_AG_HIDE": "Claude/GPT"`）。
+
 `agy` は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH` の順に探します。
 取れているかは、背景フェッチャを手で 1 回動かすと確認できます（`agy` の応答待ちで 5〜6 秒かかります）。
 
@@ -218,6 +220,7 @@ Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claud
 | `RUNPOD_API_KEY` | 未設定 | RunPod 残額の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `NOVELAI_API_KEY` | 未設定 | Anlas 残高の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `STATUSLINE_AG_PLAN` | 未設定 | 5 行目の `AG` の後ろに出す Antigravity のプラン名（例: `Pro`）。`agy` からは取れないため手で書く |
+| `STATUSLINE_AG_HIDE` | 未設定 | 5 行目で出さないグループ。表示名（例: `Claude/GPT`）か `agy` の元のグループ名をカンマ区切りで書く。大文字小文字は問わない。キャッシュには全グループが残る |
 | `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
 | `STATUSLINE_AGY_TIMEOUT_MS` | `30000` | `agy usage` を打ち切るまでの時間（ミリ秒） |
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
@@ -297,7 +300,7 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 
 - 枠は**モデルのグループごと**にあり、グループ内のモデルが 5 時間枠と週次枠を共有します。名前は `agy` が返す
   グループ名を機械的に縮めたものです（`Gemini Models` → `Gemini`、`Claude and GPT models` → `Claude/GPT`）。
-  グループが増えても、コードの変更なしで並びます。
+  グループが増えても、コードの変更なしで並びます。使わないグループは `STATUSLINE_AG_HIDE` で隠せます。
 - Antigravity で Claude のモデルを使うと減るのは `Claude/GPT` のほうで、4 行目の Claude Code の枠とは別勘定です。
 - 値は**使用率**（`1 - remaining_fraction`）。色は他の枠と同じしきい値です。まだ使っていない枠にはリセット時刻が無いので、時刻を出しません。
   リセット時刻を過ぎた枠は、次の取得を待たずに 0% として出します。
