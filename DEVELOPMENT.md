@@ -438,9 +438,28 @@ detached で起動する。送り手は見つけた端末と pid をマーカー
 
 ### 出す条件
 
-`TERM_PROGRAM=ghostty` のときだけ（実機で確かめた端末がそれだけのため）。対応していない端末ではプレースホルダが
-豆腐になるので、自動では広げない。tmux の中では `TERM_PROGRAM=tmux` になるので出ない（tmux は素通しの設定が要るため）。
+`TERM_PROGRAM=ghostty` のときと、`TERM_PROGRAM=Orca` で `ORCA_IMAGE_PROTOCOL=kitty` のとき（下の「Orca でのロゴ」）。
+対応していない端末ではプレースホルダが豆腐になるので、確かめていない端末へは自動では広げない。
+tmux の中では `TERM_PROGRAM=tmux` になるので出ない（tmux は素通しの設定が要るため）。
+Windows では出さない。送り手は `ps` と `/dev/tty*` で端末を探すので、Windows では画像が届かず、
+プレースホルダだけが届いて 2 マスが空白になる（Orca はプレースホルダの字形を隠す）。
 ロゴの PNG はリポジトリに入れない（各社の商標）。無ければ記号に戻る。
+
+### Orca でのロゴ (2026-12-12)
+
+Orca（1.4.277 / 1.4.304）の端末は xterm.js で、画像のアドオンが Kitty の画像方式と Unicode プレースホルダ
+（`U=1`・`U+10EEEE`）に対応している。アプリの中身（`addon-image-*.js` と本体）を読んで分かったこと:
+
+- **`t=f` で読むファイルに制限がある。** そのペインの作業フォルダか一時フォルダ（`os.tmpdir()`・`/tmp`・
+  `/private/tmp`）の中にあり、シンボリックリンクでもハードリンクでもない普通のファイルだけを読む。
+  `~/.claude/statusline-logos` は外れる。送り手は PNG を `<tmpdir>/claude-statusline-logos/img/` へ写し
+  （元と大きさか更新時刻が違うときだけ作り直す）、その場所を送る。Ghostty にも同じ写しを送る
+- ファイルを読むのは、**端末が動いている機械**の Orca。画面が別の機械にあっても（別の機械の端末を手元の
+  Orca で見るなど、Orca の環境越し）、写しと端末は同じ機械にあるので届く
+- 画像は Ghostty と同じく、2 マスの枠に縦横比を保って収め、中央に描く。PNG の形（1.3:1・左寄せ）はそのまま使える
+- `ORCA_IMAGE_PROTOCOL=kitty` は、Orca が画像の方式を有効にしてエージェントを起動したときに子へ渡す。
+  Orca のエージェントとして起動した Claude Code には付くが、普通のターミナルのペインには付かなかった。
+  付いていないペインで手で起動した Claude Code では、記号のまま（`STATUSLINE_LOGOS=on` で強制できる）
 
 ## README の画像 (`assets/statusline.png`)
 
@@ -658,6 +677,17 @@ TERM_PROGRAM=Apple_Terminal …   # → 記号に戻る。STATUSLINE_LOGOS=off �
 
 画像が実際に描かれるかは、Ghostty の中で `claude --settings <statusLine をこの worktree に向けた JSON>` を起動して目で見る。
 ウィンドウが別の Space にあると cmux の画面取得は空になるので、見えている状態で確かめる。
+
+写しの作り方は、送り手に偽の端末（普通のファイル）を渡すと確かめられる。マーカーに生きている pid と
+そのファイルを書いておくと、送り手は `ps` を使わずにそこへ書く。
+
+```sh
+S=$(mktemp -d); mkdir $S/m; touch $S/tty
+echo "{\"pid\":$$,\"tty\":\"$S/tty\",\"sentAt\":0}" > $S/m/sess
+node logo-send.cjs 1 $S/m/sess "6029313:$HOME/.claude/statusline-logos/claude.png"
+ls -la $S/m/img/    # 元と同じ大きさ・更新時刻の claude.png
+# $S/tty の命令の base64 を戻すと $S/m/img/claude.png になっている
+```
 
 ## Orca との併存 (2026-09-22)
 

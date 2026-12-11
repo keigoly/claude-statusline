@@ -23,6 +23,14 @@
  *   q=2（端末からの返事を止める。返事は Claude Code の入力に混ざるので必須）。
  *   ファイルの場所だけを送るので 1 枚 100 バイト台で、Claude Code の出力と混ざる余地が小さい。
  *
+ * 渡すファイルは、元の PNG を一時ディレクトリへ写したもの（2026-12-12 追加）:
+ *   Orca（1.4.277 / 1.4.304）は t=f で読むファイルを「その端末の作業フォルダか一時フォルダの中にある」
+ *   「ハードリンクもシンボリックリンクも無い普通のファイル」に限っている。~/.claude/statusline-logos は
+ *   外れるので、マーカーと同じ一時ディレクトリの img/ へ写して、その場所を渡す。Ghostty は場所を問わないが、
+ *   端末ごとに分けず同じ写しを渡す。写しは元と大きさか更新時刻が違うときだけ作り直す。
+ *   Orca の画面がほかの機械にあっても（別の機械の端末を手元の Orca で見るなど）、ファイルは端末が動いている
+ *   機械の Orca が読む。写しも端末と同じ機械に置くので、そのまま届く。
+ *
  * 失敗方針（fail-open）: 端末が見つからない・書けない（O_NONBLOCK で EAGAIN 等）ときは何もせず終わる。
  *   ロゴの欄が空白になるだけで、次の送り直しの時期にまた試す。
  */
@@ -52,6 +60,28 @@ function findTty(pid) {
   return null;
 }
 
+// 元の PNG を dir へ写し、写しの場所を返す。写しが元と同じ大きさ・同じ更新時刻なら作り直さない。
+// 途中のファイルを端末に読ませないよう、別名で書いてから置き換える。
+function stage(file, dir) {
+  const src = fs.statSync(file);
+  const dst = path.join(dir, path.basename(file));
+  try {
+    const d = fs.lstatSync(dst);
+    if (d.isFile() && d.nlink === 1 && d.size === src.size && Math.floor(d.mtimeMs) === Math.floor(src.mtimeMs)) return dst;
+  } catch (_) {}
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${dst}.${process.pid}.tmp`;
+  try {
+    fs.copyFileSync(file, tmp);
+    fs.utimesSync(tmp, src.atime, src.mtime);
+    fs.renameSync(tmp, dst);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    throw e;
+  }
+  return dst;
+}
+
 function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
@@ -67,12 +97,14 @@ function main() {
   if (!found) found = findTty(Number(startPid));
   if (!found) return;
 
+  const imgDir = path.join(path.dirname(marker), 'img');
   let seq = '';
   for (const s of specs) {
     const i = s.indexOf(':');
     const id = Number(s.slice(0, i));
-    const file = s.slice(i + 1);
+    let file = s.slice(i + 1);
     if (!Number.isInteger(id) || id <= 0 || !file) continue;
+    try { file = stage(file, imgDir); } catch (_) { continue; }
     seq += `\x1b_Ga=T,U=1,f=100,t=f,i=${id},c=2,r=1,q=2;${Buffer.from(file).toString('base64')}\x1b\\`;
   }
   if (!seq) return;
@@ -89,13 +121,13 @@ function main() {
   }
   try { fs.writeFileSync(marker, JSON.stringify({ pid: found.pid, tty: found.tty, sentAt: Math.floor(Date.now() / 1000) })); } catch (_) {}
 
-  // 1 日以上触られていないマーカー（終わったセッションのもの）を片付ける。
+  // 1 日以上触られていないマーカー（終わったセッションのもの）を片付ける。写しを置く img/ は消さない。
   try {
     const dir = path.dirname(marker);
     const now = Date.now();
     for (const f of fs.readdirSync(dir)) {
       const p = path.join(dir, f);
-      try { if (now - fs.statSync(p).mtimeMs > 86400000) fs.unlinkSync(p); } catch (_) {}
+      try { const st = fs.statSync(p); if (st.isFile() && now - st.mtimeMs > 86400000) fs.unlinkSync(p); } catch (_) {}
     }
   } catch (_) {}
 }
