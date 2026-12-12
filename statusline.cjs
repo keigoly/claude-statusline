@@ -102,6 +102,7 @@ const LOGO_DIR = process.env.STATUSLINE_LOGO_DIR || path.join(os.homedir(), '.cl
 const LOGOS = {
   claude:      { id: 0x5C0001, file: 'claude.png' },
   antigravity: { id: 0x5C0002, file: 'antigravity.png' },
+  gemini:      { id: 0x5C0003, file: 'gemini.png' },  // 5 行目のグループ名の代わり（2026-12-12）
 };
 // 画像を送り直す間隔（秒）。端末が画像を捨てる条件（画面の全消去・リセットなど）をすべては
 // 確かめていないため、送ってあるはずでも一定時間ごとに送り直す（消えても最長この時間で戻る）。
@@ -676,6 +677,8 @@ function agGroupLabel(name) {
 // 放っておいても直らない失敗だけ理由を出す（Anthropic 側の STALE_REASON と同じ考え方）。
 const AG_STALE_REASON = { not_logged_in: 'agy 要ログイン', schema: '応答形式の変化' };
 const AG_WINDOW_ORDER = { '5h': 0, weekly: 1 };
+// グループ名の代わりに出すロゴ（表示名の小文字 → LOGOS のキー）。画像を出せないときは名前のまま。
+const AG_GROUP_LOGO = { gemini: 'gemini' };
 // 出さないグループ（2026-12-12）。表示名（"Claude/GPT"）か agy の元の名前を、カンマ区切りで書く。大文字小文字は問わない。
 // キャッシュには全グループを残し、表示だけを絞る（ほかのツールも読むため）。
 const AG_HIDE = new Set((process.env.STATUSLINE_AG_HIDE || '').split(',')
@@ -686,9 +689,10 @@ function renderAntigravity(ag) {
   const nowSec = Math.floor(Date.now() / 1000);
   const age = ag.lastSuccessAt ? Math.max(0, nowSec - ag.lastSuccessAt) : null;
   const stale = age == null || age >= STALE_SEC;
-  // プラン名は agy の応答にもローカルのファイルにも無い。設定で名乗ったものを出す（無ければ "AG" だけ）。
+  // プラン名は agy の応答にもローカルのファイルにも無い。設定で名乗ったものを出す（無ければ "AG"）。
+  // 行頭の印（ロゴか記号）が Antigravity を示すので、4 行目の "Ultra" と同じくプラン名だけにする（2026-12-12）。
   const plan = (process.env.STATUSLINE_AG_PLAN || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim();
-  const label = plan ? `AG ${plan}` : 'AG';
+  const label = plan || 'AG';
   const seg = [stale ? `${C.dim}${label}${C.reset}` : `${C.gold}${label}${C.reset}`];
   for (const g of ag.groups) {
     if (!g || !Array.isArray(g.buckets)) continue;
@@ -711,9 +715,16 @@ function renderAntigravity(ag) {
       parts.push(s);
     }
     if (!parts.length) continue;
+    // ロゴの画像を出せるなら名前の代わりに置く（2 マス。後ろの空白は画像の右の余白が兼ねる。行頭の lead と同じ）。
+    const key = AG_GROUP_LOGO[name.toLowerCase()];
+    const mark = key ? logo(key) : null;
     // 古い間は色と sheen を捨てて薄く落とす（4 行目と同じ。色が付いていると今の値に見える）。
-    seg.push(stale ? `${C.dim}${name} ${parts.join(' · ')}${C.reset}`
-                   : `${paint(name, C.teal)} ${parts.join(` ${C.gray}·${C.reset} `)}`);
+    // ロゴの後ろでは logo() が色を戻すので、薄くする指定を入れ直す。
+    if (stale) {
+      seg.push(`${mark || `${C.dim}${name} `}${C.dim}${parts.join(' · ')}${C.reset}`);
+    } else {
+      seg.push(`${mark || `${paint(name, C.teal)} `}${parts.join(` ${C.gray}·${C.reset} `)}`);
+    }
   }
   if (seg.length < 2) return null;
   if (stale && age != null) {
