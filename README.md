@@ -219,12 +219,12 @@ Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claud
 | `STATUSLINE_LOGIN_WARN_SEC` | `432000` | ログインの期限がこの秒数以内に迫ったら `ログイン残り N日` を出す（既定 5 日） |
 | `RUNPOD_API_KEY` | 未設定 | RunPod 残額の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `NOVELAI_API_KEY` | 未設定 | Anlas 残高の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
-| `STATUSLINE_AG_PLAN` | 未設定 | 5 行目の `AG` の後ろに出す Antigravity のプラン名（例: `Pro`）。`agy` からは取れないため手で書く |
+| `STATUSLINE_AG_PLAN` | 未設定 | 5 行目の先頭に出す Antigravity のプラン名（例: `Pro`）。未設定なら `AG`。`agy` からは取れないため手で書く |
 | `STATUSLINE_AG_HIDE` | 未設定 | 5 行目で出さないグループ。表示名（例: `Claude/GPT`）か `agy` の元のグループ名をカンマ区切りで書く。大文字小文字は問わない。キャッシュには全グループが残る |
 | `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
 | `STATUSLINE_AGY_TIMEOUT_MS` | `30000` | `agy usage` を打ち切るまでの時間（ミリ秒） |
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
-| `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png`）を置くディレクトリ |
+| `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png` / `gemini.png`）を置くディレクトリ |
 | `STATUSLINE_LOGO_RESEND_SEC` | `60` | ロゴ画像を端末へ送り直す間隔（秒） |
 
 ## OpenRouter 連携
@@ -294,8 +294,8 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 実行して枠の使用率をキャッシュへ書きます（`agy` は 1 回 5〜6 秒かかるので、描画の中では実行しません）。
 
 ```
-󱓞 AG Pro │ Gemini 5h 24% ( 3:55pm) · 7d 41% ( 12/17 2:32pm) │ Claude/GPT 5h 0% · 7d 6% ( 12/16 2:32pm)   # 正常
-󱓞 AG Pro │ Gemini 5h 24% · 7d 41% │ Claude/GPT 5h 0% · 7d 6% │  45分前 (agy 要ログイン)                   # 取得が止まっている
+󱓞 Pro │ Gemini 5h 24% ( 3:55pm) · 7d 41% ( 12/17 2:32pm) │ Claude/GPT 5h 0% · 7d 6% ( 12/16 2:32pm)   # 正常
+󱓞 Pro │ Gemini 5h 24% · 7d 41% │ Claude/GPT 5h 0% · 7d 6% │  45分前 (agy 要ログイン)                   # 取得が止まっている
 ```
 
 - 枠は**モデルのグループごと**にあり、グループ内のモデルが 5 時間枠と週次枠を共有します。名前は `agy` が返す
@@ -304,7 +304,8 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 - Antigravity で Claude のモデルを使うと減るのは `Claude/GPT` のほうで、4 行目の Claude Code の枠とは別勘定です。
 - 値は**使用率**（`1 - remaining_fraction`）。色は他の枠と同じしきい値です。まだ使っていない枠にはリセット時刻が無いので、時刻を出しません。
   リセット時刻を過ぎた枠は、次の取得を待たずに 0% として出します。
-- **プラン名は `agy` の応答に含まれません。** `STATUSLINE_AG_PLAN` に書いた名前を `AG` の後ろに出します（未設定なら `AG` だけ）。
+- **プラン名は `agy` の応答に含まれません。** `STATUSLINE_AG_PLAN` に書いた名前を出します（未設定なら `AG`）。行頭の印が Antigravity を示すので、4 行目の `Max` などと同じくプラン名だけです。
+- ロゴ画像を出せる端末で `gemini.png` を置くと、`Gemini` の文字の代わりに Gemini のロゴを出します（下の「ロゴ画像」）。
 - `agy` を実行するたびにログファイルが 1 つ増えるのを避けるため、macOS では `--log-file /dev/null` を付けて実行します。Windows の `agy` は NUL デバイスを受け付けないので、一時ディレクトリの `claude-statusline-agy.log` へ向けます（実行のたびに上書きされ、増えません）。
 - 取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます。ログインが切れているときだけ「agy 要ログイン」と理由を出します。
 
@@ -314,7 +315,8 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 置いてあれば、4 行目の先頭に Claude、5 行目の先頭に Antigravity のロゴ画像を出します（2 マス）。
 条件がそろわなければ従来の記号のままです。Windows は Orca の中だけで出します。
 
-1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/claude.png` と `antigravity.png` に置く
+1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/claude.png` と `antigravity.png` に置く。
+   `gemini.png` も置くと、5 行目の `Gemini` の文字がロゴになります（無ければ文字のまま）
    （Windows では `%USERPROFILE%\.claude\statusline-logos\`）
    （**ロゴは各社の商標のため、このリポジトリには入れていません**。各社の公式の素材から用意してください）
 2. PNG は次の形に作る。端末はこの画像を 2 マスの枠に、縦横比を保ったまま収めて中央に描きます。
