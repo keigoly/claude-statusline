@@ -103,6 +103,7 @@ const LOGOS = {
   claude:      { id: 0x5C0001, file: 'claude.png' },
   antigravity: { id: 0x5C0002, file: 'antigravity.png' },
   gemini:      { id: 0x5C0003, file: 'gemini.png' },  // 5 行目のグループ名の代わり（2026-12-12）
+  openai:      { id: 0x5C0004, file: 'openai.png' },  // 同上。Claude/GPT は claude と並べる
 };
 // 画像を送り直す間隔（秒）。端末が画像を捨てる条件（画面の全消去・リセットなど）をすべては
 // 確かめていないため、送ってあるはずでも一定時間ごとに送り直す（消えても最長この時間で戻る）。
@@ -677,8 +678,9 @@ function agGroupLabel(name) {
 // 放っておいても直らない失敗だけ理由を出す（Anthropic 側の STALE_REASON と同じ考え方）。
 const AG_STALE_REASON = { not_logged_in: 'agy 要ログイン', schema: '応答形式の変化' };
 const AG_WINDOW_ORDER = { '5h': 0, weekly: 1 };
-// グループ名の代わりに出すロゴ（表示名の小文字 → LOGOS のキー）。画像を出せないときは名前のまま。
-const AG_GROUP_LOGO = { gemini: 'gemini' };
+// グループ名の代わりに出すロゴ（表示名の小文字 → LOGOS のキーの並び）。並べたロゴが 1 つでも出せないときは
+// 名前のまま（"Claude/GPT" の片方だけがロゴになると、何のグループか分かりにくいため）。
+const AG_GROUP_LOGO = { gemini: ['gemini'], 'claude/gpt': ['claude', 'openai'] };
 // 出さないグループ（2026-12-12）。表示名（"Claude/GPT"）か agy の元の名前を、カンマ区切りで書く。大文字小文字は問わない。
 // キャッシュには全グループを残し、表示だけを絞る（ほかのツールも読むため）。
 const AG_HIDE = new Set((process.env.STATUSLINE_AG_HIDE || '').split(',')
@@ -716,8 +718,8 @@ function renderAntigravity(ag) {
     }
     if (!parts.length) continue;
     // ロゴの画像を出せるなら名前の代わりに置く（2 マス。後ろの空白は画像の右の余白が兼ねる。行頭の lead と同じ）。
-    const key = AG_GROUP_LOGO[name.toLowerCase()];
-    const mark = key ? logo(key) : null;
+    const marks = (AG_GROUP_LOGO[name.toLowerCase()] || []).map(logo);
+    const mark = marks.length && marks.every(Boolean) ? marks.join('') : null;
     // 古い間は色と sheen を捨てて薄く落とす（4 行目と同じ。色が付いていると今の値に見える）。
     // ロゴの後ろでは logo() が色を戻すので、薄くする指定を入れ直す。
     if (stale) {
