@@ -17,8 +17,8 @@ Node のスクリプトだけで動き、依存パッケージはありません
 
 > 上の画像は実画面のキャプチャではなく、**架空の値を `statusline.cjs` に渡した実際の出力**を、端末に似せて描いたものです。
 > 右に「任意」と付けた部分は、Antigravity や外部の API を使っている場合だけ出ます（上の表）。
-> 4・5 行目の先頭（Claude・Antigravity）と 5 行目の Gemini は、ロゴ画像を出せる端末（Ghostty・Orca）にロゴの PNG を置いたときの見た目です（下の「ロゴ画像」）。
-> 条件がそろわなければ、ほかの行と同じ Nerd Font の記号と `Gemini` の文字になります。
+> 4・5 行目の先頭（Claude・Antigravity）と 5 行目の Gemini・Claude/GPT は、ロゴ画像を出せる端末（Ghostty・Orca）にロゴの PNG を置いたときの見た目です（下の「ロゴ画像」）。
+> 条件がそろわなければ、ほかの行と同じ Nerd Font の記号と `Gemini`・`Claude/GPT` の文字になります。
 > そのほかのアイコンは既定の Nerd Font モードの見た目で、種類を問わず**すべて同じオレンジ `#FF6A00`** に統一しています。
 > `STATUSLINE_ICONS=emoji` を指定すると、この位置が絵文字に置き換わります。
 
@@ -236,7 +236,7 @@ Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claud
 | `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
 | `STATUSLINE_AGY_TIMEOUT_MS` | `30000` | `agy usage` を打ち切るまでの時間（ミリ秒） |
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
-| `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png` / `gemini.png`）を置くディレクトリ |
+| `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png` / `gemini.png` / `openai.png`）を置くディレクトリ |
 | `STATUSLINE_LOGO_RESEND_SEC` | `60` | ロゴ画像を端末へ送り直す間隔（秒） |
 
 ## OpenRouter 連携
@@ -317,7 +317,7 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 - 値は**使用率**（`1 - remaining_fraction`）。色は他の枠と同じしきい値です。まだ使っていない枠にはリセット時刻が無いので、時刻を出しません。
   リセット時刻を過ぎた枠は、次の取得を待たずに 0% として出します。
 - **プラン名は `agy` の応答に含まれません。** `STATUSLINE_AG_PLAN` に書いた名前を出します（未設定なら `AG`）。行頭の印が Antigravity を示すので、4 行目の `Max` などと同じくプラン名だけです。
-- ロゴ画像を出せる端末で `gemini.png` を置くと、`Gemini` の文字の代わりに Gemini のロゴを出します（下の「ロゴ画像」）。
+- ロゴ画像を出せる端末で `gemini.png` を置くと、`Gemini` の文字の代わりに Gemini のロゴを出します。`openai.png` も置くと、`Claude/GPT` は Claude と OpenAI のロゴを並べたものになります（下の「ロゴ画像」）。
 - `agy` を実行するたびにログファイルが 1 つ増えるのを避けるため、macOS では `--log-file /dev/null` を付けて実行します。Windows の `agy` は NUL デバイスを受け付けないので、一時ディレクトリの `claude-statusline-agy.log` へ向けます（実行のたびに上書きされ、増えません）。
 - 取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます。ログインが切れているときだけ「agy 要ログイン」と理由を出します。
 
@@ -328,7 +328,8 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 条件がそろわなければ従来の記号のままです。Windows は Orca の中だけで出します。
 
 1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/claude.png` と `antigravity.png` に置く。
-   `gemini.png` も置くと、5 行目の `Gemini` の文字がロゴになります（無ければ文字のまま）
+   `gemini.png` も置くと、5 行目の `Gemini` の文字がロゴになります。`openai.png` も置くと、`Claude/GPT` が
+   Claude と OpenAI のロゴ 2 つになります（無ければ文字のまま。OpenAI のロゴは暗い背景で見えるよう白で作る）
    （Windows では `%USERPROFILE%\.claude\statusline-logos\`）
    （**ロゴは各社の商標のため、このリポジトリには入れていません**。各社の公式の素材から用意してください）
 2. PNG は次の形に作る。端末はこの画像を 2 マスの枠に、縦横比を保ったまま収めて中央に描きます。
