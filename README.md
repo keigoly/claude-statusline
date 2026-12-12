@@ -73,7 +73,7 @@ Node のスクリプトだけで動き、依存パッケージはありません
 - macOS または Windows。プラン種別・週間枠の取得は Keychain を読みますが、**失敗したら `~/.claude/.credentials.json` に退避されたトークンへフォールバックする**ため、Keychain の無い Windows でも 4 行目まで出ます（実測: Windows 11 / Node 24 / Claude Code ネイティブ版）。Windows では Claude Code が `statusLine` を Git Bash の `sh` で実行するので、Git for Windows が要ります
 - Nerd Font（アイコン表示用。無い場合は `STATUSLINE_ICONS=emoji` で絵文字にフォールバック）
 - （任意）Antigravity CLI（`agy`）… 5 行目の Antigravity の枠に使います。macOS と Windows で確かめています
-- （任意）Ghostty か Orca … 4・5 行目の先頭をロゴ画像にするときに使います（Ghostty は cmux に内蔵のものを含みます。Orca は Kitty の画像方式を有効にしたとき。Ghostty は macOS、Orca は macOS と Windows）
+- （任意）Ghostty か Orca … 4・5 行目の先頭と 5 行目のグループ名（Gemini・Claude/GPT）をロゴ画像にするときに使います（Ghostty は cmux に内蔵のものを含みます。Orca は Kitty の画像方式を有効にしたとき。Ghostty は macOS、Orca は macOS と Windows）
 
 ## インストール
 
@@ -207,8 +207,9 @@ Windows の画面上の端末で確かめてください。
 
 ### 8.（任意）ロゴ画像を出す
 
-Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claude と Antigravity のロゴ画像にできます。
-ロゴの PNG を用意して置くだけで、設定は要りません。作り方は下の「ロゴ画像」を参照してください。
+Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claude と Antigravity のロゴ画像に、
+5 行目のグループ名（`Gemini`・`Claude/GPT`）を Gemini・Claude・OpenAI のロゴ画像にできます（上の画像）。
+ロゴの PNG を用意して置くだけで、設定は要りません。置くファイルと作り方は下の「ロゴ画像」を参照してください。
 
 ## 設定
 
@@ -310,6 +311,9 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 󱓞 Pro │ Gemini 5h 24% · 7d 41% │ Claude/GPT 5h 0% · 7d 6% │  45分前 (agy 要ログイン)                   # 取得が止まっている
 ```
 
+上の例はロゴ画像を出さないときの見た目です。ロゴ画像を出せる端末では、先頭の `󱓞` が Antigravity のロゴ、
+`Gemini` が Gemini のロゴ、`Claude/GPT` が Claude と OpenAI のロゴ 2 つになります（冒頭の画像。下の「ロゴ画像」）。
+
 - 枠は**モデルのグループごと**にあり、グループ内のモデルが 5 時間枠と週次枠を共有します。名前は `agy` が返す
   グループ名を機械的に縮めたものです（`Gemini Models` → `Gemini`、`Claude and GPT models` → `Claude/GPT`）。
   グループが増えても、コードの変更なしで並びます。使わないグループは `STATUSLINE_AG_HIDE` で隠せます。
@@ -321,16 +325,20 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 - `agy` を実行するたびにログファイルが 1 つ増えるのを避けるため、macOS では `--log-file /dev/null` を付けて実行します。Windows の `agy` は NUL デバイスを受け付けないので、一時ディレクトリの `claude-statusline-agy.log` へ向けます（実行のたびに上書きされ、増えません）。
 - 取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます。ログインが切れているときだけ「agy 要ログイン」と理由を出します。
 
-## ロゴ画像（4・5 行目の先頭）
+## ロゴ画像（4・5 行目の先頭と 5 行目のグループ名）
 
 端末が **Ghostty**（cmux に内蔵のものを含む）か **Orca**（Kitty の画像方式を有効にしたもの）で、ロゴの PNG が
-置いてあれば、4 行目の先頭に Claude、5 行目の先頭に Antigravity のロゴ画像を出します（2 マス）。
-条件がそろわなければ従来の記号のままです。Windows は Orca の中だけで出します。
+置いてあれば、次の場所にロゴ画像を出します（どれも 2 マス）。置いていないファイルの場所は、従来の記号か文字のままです。
+Windows は Orca の中だけで出します。
 
-1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/claude.png` と `antigravity.png` に置く。
-   `gemini.png` も置くと、5 行目の `Gemini` の文字がロゴになります。`openai.png` も置くと、`Claude/GPT` が
-   Claude と OpenAI のロゴ 2 つになります（無ければ文字のまま。OpenAI のロゴは暗い背景で見えるよう白で作る）
-   （Windows では `%USERPROFILE%\.claude\statusline-logos\`）
+| ファイル | 出る場所 | 無いとき |
+| --- | --- | --- |
+| `claude.png` | 4 行目の先頭。5 行目の `Claude/GPT` の左側にも使う | 記号 `󰜦` |
+| `antigravity.png` | 5 行目の先頭 | 記号 `󱓞` |
+| `gemini.png` | 5 行目の `Gemini` の代わり | 文字 `Gemini` |
+| `openai.png` | 5 行目の `Claude/GPT` の右側（`claude.png` と 2 つそろったときだけ）。暗い背景で見えるよう白で作る | 文字 `Claude/GPT` |
+
+1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/` に置く（Windows では `%USERPROFILE%\.claude\statusline-logos\`）
    （**ロゴは各社の商標のため、このリポジトリには入れていません**。各社の公式の素材から用意してください）
 2. PNG は次の形に作る。端末はこの画像を 2 マスの枠に、縦横比を保ったまま収めて中央に描きます。
    - キャンバスは**横:縦 = 1.3:1**（例: 130×100px）。2 マスの枠より横長にしておくと、横幅がちょうど 2 マスに合います
