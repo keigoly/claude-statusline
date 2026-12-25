@@ -285,7 +285,7 @@ env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude --setting-sources pro
 
 | 対象 | 色 |
 | --- | --- |
-| アイコン | オレンジ `#FF6A00`（truecolor）で統一。4・5 行目の先頭がロゴ画像のときは画像の色 |
+| アイコン | オレンジ `#FF6A00`（truecolor）で統一。4〜6 行目の先頭がロゴ画像のときは画像の色 |
 | モデル名 | 主要モデルごとに `sheen(base, shine)` で中央がふわっと光る左右対称の静的グラデ。それ以外は teal 単色 |
 | effort | low=白 / medium=青 / high=緑 / xhigh=赤 / max=金 |
 | 使用率バー・％ | 0-30%=緑 / 31-60%=黄 / 61-90%=赤 / 91%+=紫（`barColor()`） |
@@ -342,7 +342,50 @@ stdin の `session_id` と突き合わせる。Claude Code は起動するコマ
 Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちても、もう片方が取れていれば
 キャッシュへ載せる。これにより片方の障害でもう片方の表示が消えることはない。
 
-## Antigravity の枠 (5 行目・2026-12-11)
+## Codex の枠 (5 行目・2026-12-25)
+
+ChatGPT プランの枠を、Claude の行と Antigravity の行の間に足した。**この日より前の日付の節にある「5 行目」
+（Antigravity）と「6 行目」（残額）は、今の 6 行目と 7 行目のこと。**
+
+### どこから取るか
+
+Codex CLI の `app-server`（標準入出力の 1 行 1 JSON）に、次の 3 つを送る。2 つ目の応答を受け取ったら終わらせる。
+
+```
+→ {"id":1,"method":"initialize","params":{"clientInfo":{"name":"claude-statusline","version":"1.0"}}}
+→ {"method":"initialized"}
+→ {"id":2,"method":"account/rateLimits/read"}
+← {"id":2,"result":{"rateLimits":{"limitId":"codex","planType":"plus",
+     "primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1798223555},
+     "secondary":{"usedPercent":0,"windowDurationMins":10080,"resetsAt":1798810355}, …}, …}}
+```
+
+応答の形は `codex app-server generate-json-schema --out <dir>` で確かめられる（`v2/GetAccountRateLimitsResponse.json`）。
+codex-cli 0.180.0-alpha.5.1（ChatGPT のデスクトップ版に同梱）で確認したこと:
+
+- 応答まで 0.4〜0.6 秒。会話（thread）を始めないので枠は減らず、MCP サーバーなどの子プロセスも起動しなかった
+- **`~/.codex/auth.json` を自分で読んで API を叩く方法は採らない。** トークンの更新は CLI の仕事で、こちらが
+  割り込むとデスクトップ版をログアウトさせうる（Claude 側で自前のリフレッシュをしないのと同じ理由）
+- どちらの枠が 5 時間かは `primary` / `secondary` では決めず、`windowDurationMins` で見分ける
+- `rateLimitsByLimitId` に別の枠が並ぶことがあるが、使うのは Codex 本体の `rateLimits` だけ
+- `--log-dir` を渡さないと、ログが `~/.codex` の SQLite に混ざる。一時ディレクトリの `claude-statusline-codex` へ
+  向ける。4 回続けて実行しても約 49KB のままだった
+- 未ログインでは `account/rateLimits/read` がエラーを返す（`not_logged_in`）。ブラウザは開かない
+- cmux は `codex` のラッパーを `~/.cmuxterm/cmux-cli-shims/` に置いて `PATH` の先頭に足す。`agy` と違って
+  `cmux.app` の外にあるので、両方の場所を飛ばす
+
+Windows では `PATH` と `~/.local/bin` の `codex.exe` だけを探す。Windows での取得は確かめていない。
+
+### キャッシュの形（`codex`・足しただけ）
+
+```json
+"codex": {"plan":"plus","windows":[{"minutes":300,"used":0,"resetsAt":1798223555},{"minutes":10080,"used":0,"resetsAt":1798810355}],
+          "lastSuccessAt":1798206477,"lastAttemptAt":1798206477,"status":"ok"}
+```
+
+`status` の種類と、失敗したときに前回の値を残す考え方は `antigravity` と同じ（下の節）。
+
+## Antigravity の枠 (6 行目・2026-12-11)
 
 ### どこから取るか
 
@@ -395,7 +438,7 @@ Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちて
 本体は `lastSuccessAt` から `STALE_SEC` 以上経っていれば薄く落とし、`not_logged_in` と `schema` のときだけ理由を添える
 （時間が経てば直る `timeout` / `error` には付けない）。
 
-## ロゴ画像 (4・5 行目の先頭・2026-12-11)
+## ロゴ画像 (4〜6 行目の先頭・2026-12-11)
 
 ### 仕組み
 
@@ -502,17 +545,17 @@ macOS と同じく一時フォルダにあり、Orca の制限（作業フォル
 描いた図で、文字や色が実際の出力と食い違うことがあった）。
 
 1. 一時的な HOME に、架空の値のキャッシュ（`Max` / 5h 12% / 7d 31% / `Fable 2%`、Antigravity は
-   Gemini 5h 24%・7d 41%、残額は `OR $32.5` / `RP $12.3` / `Anlas 2400`）と、`~/src/my-project`（ブランチ `main`）
+   Gemini 5h 24%・7d 41%、Codex は `Plus`・5h 8%・7d 15%、残額は `OR $32.5` / `RP $12.3` / `Anlas 2400`）と、`~/src/my-project`（ブランチ `main`）
    の git リポジトリを作る。外注の矢印用に `GLM 5.2 · Novita` の event を 1 行置く
 2. 時刻の表示が毎回同じになるよう、`Date` を固定する小さなスクリプトを `node -r` で先に読み込んで描く。
    `STATUSLINE_LOGOS=off`（ロゴは 5 で HTML 側に入れる）・`STATUSLINE_USAGE_TTL_SEC` を大きくして背景取得を起こさない
 3. 出力の SGR（`38;5;n`・`38;2;r;g;b`・`2`・`4`）を span の色に写し、JetBrainsMono Nerd Font で描いた HTML を
    `--force-device-scale-factor=2` で撮る
-4. 端末の枠の右に注記の列を並べる（2026-12-12）。3 行目の矢印・5 行目・6 行目に「← 任意 …ときだけ」を置き、
-   Antigravity や外部の API を使う人向けの表示だと分かるようにする。枠と注記を横並び（flex）にし、注記の各行の高さを
-   端末の行と同じ 30px にそろえる。広めの窓（1400×322）で撮って、右の余白を切り詰める
-5. ロゴを入れる（2026-12-12）。画像は実際の画面と同じ見た目にするため、4・5 行目の先頭の記号（と後ろの空白）と
-   5 行目の `Gemini`・`Claude/GPT`（と後ろの空白）を、ロゴの PNG に置き換える。PNG は HTML に data URI で埋め込み、
+4. 端末の枠の右に注記の列を並べる（2026-12-12）。3 行目の矢印・5〜7 行目に「← 任意 …ときだけ」を置き、
+   Codex・Antigravity や外部の API を使う人向けの表示だと分かるようにする。枠と注記を横並び（flex）にし、注記の各行の高さを
+   端末の行と同じ 30px にそろえる。広めの窓（1400×352）で撮って、右の余白を切り詰める
+5. ロゴを入れる（2026-12-12）。画像は実際の画面と同じ見た目にするため、4〜6 行目の先頭の記号（と後ろの空白）と
+   6 行目の `Gemini`・`Claude/GPT`（と後ろの空白）を、ロゴの PNG に置き換える。PNG は HTML に data URI で埋め込み、
    幅 `2ch`（2 マス）・高さは縦横比のまま・`vertical-align: middle` にする（端末が 130×100 の PNG を 2 マスに収めるのと同じ）。
    ロゴの PNG そのものは従来どおりリポジトリに入れない（撮った画像の中にだけ写る）
 
@@ -703,10 +746,25 @@ f STATUSLINE_AGY_BIN=/nonexistent                      # ④ not_installed・gro
 rm $H/.claude/statusline-usage-cache.json; f STATUSLINE_AGY_BIN=   # ⑤ 前回値なしの not_installed → null
 ```
 
-### 5・6 行目とロゴ
+### Codex の取得（同じく一時的な HOME で）
 
-キャッシュを手で作り、`antigravity` を変えて描く。`lastSuccessAt` を 45 分前にすると薄く落ちて経過時間が付き、
-`status` を `not_installed` にするか `antigravity` を消すと 5 行目が消える（旧形式のキャッシュ）。
+`H` と `S` は上と同じ。`CODEX_HOME` で本物のログインを読ませる。
+
+```sh
+g() { env -u STATUSLINE_ENV_FILE HOME=$H STATUSLINE_KEYCHAIN_SERVICE=none STATUSLINE_CLAUDE_BIN= STATUSLINE_AGY_BIN= "$@" node usage-fetch.cjs
+      node -e 'console.log(JSON.stringify(require(process.argv[1]).codex))' $H/.claude/statusline-usage-cache.json; }
+g CODEX_HOME=$HOME/.codex                              # ① status ok・plan と windows 2 つ
+mkdir -p $S/empty; g CODEX_HOME=$S/empty               # ② not_logged_in・windows は①のまま
+g STATUSLINE_CODEX_BIN=$S/slow STATUSLINE_CODEX_TIMEOUT_MS=1000   # ③ timeout
+g STATUSLINE_CODEX_BIN=/nonexistent                    # ④ not_installed
+printf '#!/bin/sh\nexit 2\n' > $S/die; chmod +x $S/die; g STATUSLINE_CODEX_BIN=$S/die   # ⑤ error（応答の前に終わる）
+rm $H/.claude/statusline-usage-cache.json; g STATUSLINE_CODEX_BIN=   # ⑥ 前回値なしの not_installed → null
+```
+
+### 5〜7 行目とロゴ
+
+キャッシュを手で作り、`codex` と `antigravity` を変えて描く。`lastSuccessAt` を 45 分前にすると薄く落ちて経過時間が付き、
+`status` を `not_installed` にするか項目を消すと、その行が消える（旧形式のキャッシュ）。
 
 ```sh
 # ロゴのプレースホルダ（先頭が 10eeee 305 305 10eeee 305 30d なら出ている）
