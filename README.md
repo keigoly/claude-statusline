@@ -1,23 +1,24 @@
 # claude-statusline
 
-Claude Code の多段ステータスライン。カレントディレクトリ・Git・コンテキスト使用量・モデル・プラン枠に加え、**Antigravity（Google）の使用枠**と、**LLM ゲートウェイが OpenRouter へ外注した際の経路と残額**を表示します。
+Claude Code の多段ステータスライン。カレントディレクトリ・Git・コンテキスト使用量・モデル・プラン枠に加え、**ChatGPT プランの Codex の使用枠**と **Antigravity（Google）の使用枠**、**LLM ゲートウェイが OpenRouter へ外注した際の経路と残額**を表示します。
 
 Node のスクリプトだけで動き、依存パッケージはありません。描画時にネットワークへは触れません（外から取る値は、背景のプロセスが取ってキャッシュに置きます）。
 
-**Claude Code だけで使うなら、追加の設定は要りません。** 1〜4 行目と 7 行目（PR）は、Claude Code の情報だけで出ます。
-次の表示は、**Antigravity や外部の API を使っている人向けの任意の表示**です。使っていなければ、その行（や矢印）は出ません。
+**Claude Code だけで使うなら、追加の設定は要りません。** 1〜4 行目と 8 行目（PR）は、Claude Code の情報だけで出ます。
+次の表示は、**Codex・Antigravity や外部の API を使っている人向けの任意の表示**です。使っていなければ、その行（や矢印）は出ません。
 
 | 任意の表示 | 出る条件 | 設定（「インストール」の節） |
 | --- | --- | --- |
-| 5 行目: Antigravity の枠 | Antigravity CLI（`agy`）を入れてログインしている | 7.（任意）Antigravity の枠を出す |
-| 6 行目: 外部サービスの残額（OpenRouter / RunPod / NovelAI） | そのサービスの API キーを設定している | 5.（任意）OpenRouter 連携を有効にする |
+| 5 行目: ChatGPT プランの Codex の枠 | Codex CLI（ChatGPT のデスクトップ版に同梱のものも可）に ChatGPT のアカウントでログインしている | 9.（任意）Codex の枠を出す |
+| 6 行目: Antigravity の枠 | Antigravity CLI（`agy`）を入れてログインしている | 7.（任意）Antigravity の枠を出す |
+| 7 行目: 外部サービスの残額（OpenRouter / RunPod / NovelAI） | そのサービスの API キーを設定している | 5.（任意）OpenRouter 連携を有効にする |
 | 3 行目の矢印: 外注先のモデル | 外部の API へ外注する LLM ゲートウェイが、外注の記録を書いている | 5.（任意）OpenRouter 連携を有効にする |
 
 ![claude-statusline の表示例](./assets/statusline.png)
 
 > 上の画像は実画面のキャプチャではなく、**架空の値を `statusline.cjs` に渡した実際の出力**を、端末に似せて描いたものです。
-> 右に「任意」と付けた部分は、Antigravity や外部の API を使っている場合だけ出ます（上の表）。
-> 4・5 行目の先頭（Claude・Antigravity）と 5 行目の Gemini・Claude/GPT は、ロゴ画像を出せる端末（Ghostty・Orca）にロゴの PNG を置いたときの見た目です（下の「ロゴ画像」）。
+> 右に「任意」と付けた部分は、Codex・Antigravity や外部の API を使っている場合だけ出ます（上の表）。
+> 4〜6 行目の先頭（Claude・OpenAI・Antigravity）と 6 行目の Gemini・Claude/GPT は、ロゴ画像を出せる端末（Ghostty・Orca）にロゴの PNG を置いたときの見た目です（下の「ロゴ画像」）。
 > 条件がそろわなければ、ほかの行と同じ Nerd Font の記号と `Gemini`・`Claude/GPT` の文字になります。
 > そのほかのアイコンは既定の Nerd Font モードの見た目で、種類を問わず**すべて同じオレンジ `#FF6A00`** に統一しています。
 > `STATUSLINE_ICONS=emoji` を指定すると、この位置が絵文字に置き換わります。
@@ -30,9 +31,10 @@ Node のスクリプトだけで動き、依存パッケージはありません
 | 2 | リポジトリ名 │ ブランチ | Git 管理外なら**行ごと消える**。主ツリーが既定ブランチ(main)以外、または worktree が既定ブランチを保持していると**赤＋警告記号**で理由を添える |
 | 3 | コンテキスト使用量バー │ モデル/effort **[→ 外注先モデル · 配信事業者]** | 矢印以降は、このセッションが直近に外注していなければ出ない（下の「外注経路」） |
 | 4 | Claude のプラン種別 │ 5h 枠 │ 7d 枠 │ モデル別週間枠 | 各要素は取得できたものだけ出る。5h 枠は 5 時間枠のあるプランだけ（検証済みの Ultra には無い） |
-| 5 | （任意）**Antigravity** のプラン │ モデルのグループごとの 5h 枠・7d 枠（使用率） | `agy` が入っていない、または一度も取れていなければ**行ごと消える**（下の「Antigravity の枠」） |
-| 6 | （任意）**各サービスの残額**（OpenRouter / RunPod / Anlas） | どれも取れていなければ行ごと消える |
-| 7 | PR 番号 | PR に紐づいていなければ出ない |
+| 5 | （任意）**ChatGPT** のプラン │ Codex の 5h 枠・7d 枠（使用率） | Codex CLI が見つからない、または一度も取れていなければ**行ごと消える**（下の「Codex の枠」） |
+| 6 | （任意）**Antigravity** のプラン │ モデルのグループごとの 5h 枠・7d 枠（使用率） | `agy` が入っていない、または一度も取れていなければ**行ごと消える**（下の「Antigravity の枠」） |
+| 7 | （任意）**各サービスの残額**（OpenRouter / RunPod / Anlas） | どれも取れていなければ行ごと消える |
+| 8 | PR 番号 | PR に紐づいていなければ出ない |
 
 行数は固定ではありません。Git 管理外のディレクトリでは 2 行目が消えて全体が 1 行短くなります。
 
@@ -46,7 +48,7 @@ Node のスクリプトだけで動き、依存パッケージはありません
 󰜦 Ultra │ 7d 30% │ Fable 22% │ ログイン残り 3日         # ログインの期限が近い（切れる前に claude auth login）
 ```
 
-5 行目の Antigravity も同じ考え方で、取得が止まると薄く落ちて経過時間が付きます（下の「Antigravity の枠」）。
+5 行目の Codex と 6 行目の Antigravity も同じ考え方で、取得が止まると薄く落ちて経過時間が付きます（下の「Codex の枠」「Antigravity の枠」）。
 
 プラン種別（Max ⇄ Ultra など）は既定 1 時間ごとに取り直すので、**プランを切り替えれば自動で追従します**。
 名前は Anthropic が返す表示名をそのまま使うため、**プランが改称されてもコードの変更なしで追従します**
@@ -72,8 +74,9 @@ Node のスクリプトだけで動き、依存パッケージはありません
 - Node.js 18 以降（グローバルの `fetch` と `AbortSignal.timeout` を使用）
 - macOS または Windows。プラン種別・週間枠の取得は Keychain を読みますが、**失敗したら `~/.claude/.credentials.json` に退避されたトークンへフォールバックする**ため、Keychain の無い Windows でも 4 行目まで出ます（実測: Windows 11 / Node 24 / Claude Code ネイティブ版）。Windows では Claude Code が `statusLine` を Git Bash の `sh` で実行するので、Git for Windows が要ります
 - Nerd Font（アイコン表示用。無い場合は `STATUSLINE_ICONS=emoji` で絵文字にフォールバック）
-- （任意）Antigravity CLI（`agy`）… 5 行目の Antigravity の枠に使います。macOS と Windows で確かめています
-- （任意）Ghostty か Orca … 4・5 行目の先頭と 5 行目のグループ名（Gemini・Claude/GPT）をロゴ画像にするときに使います（Ghostty は cmux に内蔵のものを含みます。Orca は Kitty の画像方式を有効にしたとき。Ghostty は macOS、Orca は macOS と Windows）
+- （任意）Codex CLI … 5 行目の Codex の枠に使います。macOS で、ChatGPT のデスクトップ版に同梱のもの（codex-cli 0.180.0-alpha.5.1）で確かめています
+- （任意）Antigravity CLI（`agy`）… 6 行目の Antigravity の枠に使います。macOS と Windows で確かめています
+- （任意）Ghostty か Orca … 4〜6 行目の先頭と 6 行目のグループ名（Gemini・Claude/GPT）をロゴ画像にするときに使います（Ghostty は cmux に内蔵のものを含みます。Orca は Kitty の画像方式を有効にしたとき。Ghostty は macOS、Orca は macOS と Windows）
 
 ## インストール
 
@@ -122,7 +125,7 @@ echo '{"model":{"display_name":"Opus 5"},"effort":{"level":"xhigh"},"workspace":
 
 ### 5.（任意）OpenRouter 連携を有効にする
 
-素の状態では 6 行目の残額と 3 行目の矢印は出ません。使う場合は `settings.json` の `env` に足します。
+素の状態では 7 行目の残額と 3 行目の矢印は出ません。使う場合は `settings.json` の `env` に足します。
 
 ```json
 {
@@ -181,7 +184,7 @@ cp integrations/orca/statusline-orca.sh ~/.claude/statusline-orca.sh
 ### 7.（任意）Antigravity の枠を出す
 
 Antigravity CLI（`agy`）をインストールし、引数なしで 1 回起動してサインインします。あとは何もしなくても、
-次の背景取得（既定 5 分ごと）から 5 行目が出ます。プラン名は `agy` から取れないので、出したい場合は `env` に書きます。
+次の背景取得（既定 5 分ごと）から 6 行目が出ます。プラン名は `agy` から取れないので、出したい場合は `env` に書きます。
 
 ```json
 {
@@ -207,9 +210,24 @@ Windows の画面上の端末で確かめてください。
 
 ### 8.（任意）ロゴ画像を出す
 
-Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claude と Antigravity のロゴ画像に、
-5 行目のグループ名（`Gemini`・`Claude/GPT`）を Gemini・Claude・OpenAI のロゴ画像にできます（上の画像）。
+Ghostty か Orca の中で使っているなら、4〜6 行目の先頭を Claude・OpenAI・Antigravity のロゴ画像に、
+6 行目のグループ名（`Gemini`・`Claude/GPT`）を Gemini・Claude・OpenAI のロゴ画像にできます（上の画像）。
 ロゴの PNG を用意して置くだけで、設定は要りません。置くファイルと作り方は下の「ロゴ画像」を参照してください。
+
+### 9.（任意）Codex の枠を出す
+
+ChatGPT のデスクトップ版（macOS）か Codex CLI に、**ChatGPT のアカウントで**ログインしていれば、設定は要りません。
+次の背景取得（既定 5 分ごと）から 5 行目が出ます。プラン名（`Plus` など）も自動で入ります。
+
+`codex` は `~/.local/bin/codex`、`PATH`、ChatGPT のデスクトップ版に同梱のもの（`/Applications` か `~/Applications` の
+`ChatGPT.app`）の順に探します。取れているかは、背景フェッチャを手で 1 回動かすと確認できます。
+
+```sh
+node usage-fetch.cjs
+node -e 'console.log(require(require("os").homedir() + "/.claude/statusline-usage-cache.json").codex)'
+```
+
+`status` が `ok` なら取れています。`not_logged_in` は、ログインが切れているか、API キーでログインしています（API キーにはプランの枠がありません）。
 
 ## 設定
 
@@ -232,8 +250,10 @@ Ghostty か Orca の中で使っているなら、4・5 行目の先頭を Claud
 | `STATUSLINE_LOGIN_WARN_SEC` | `432000` | ログインの期限がこの秒数以内に迫ったら `ログイン残り N日` を出す（既定 5 日） |
 | `RUNPOD_API_KEY` | 未設定 | RunPod 残額の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `NOVELAI_API_KEY` | 未設定 | Anlas 残高の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
-| `STATUSLINE_AG_PLAN` | 未設定 | 5 行目の先頭に出す Antigravity のプラン名（例: `Pro`）。未設定なら `AG`。`agy` からは取れないため手で書く |
-| `STATUSLINE_AG_HIDE` | 未設定 | 5 行目で出さないグループ。表示名（例: `Claude/GPT`）か `agy` の元のグループ名をカンマ区切りで書く。大文字小文字は問わない。キャッシュには全グループが残る |
+| `STATUSLINE_CODEX_BIN` | 自動検出 | `codex` のパス。既定は `~/.local/bin/codex`、`PATH`（cmux のラッパーは飛ばす）、ChatGPT のデスクトップ版に同梱のものの順。空文字で Codex の取得を無効化 |
+| `STATUSLINE_CODEX_TIMEOUT_MS` | `20000` | Codex CLI の応答を打ち切るまでの時間（ミリ秒） |
+| `STATUSLINE_AG_PLAN` | 未設定 | 6 行目の先頭に出す Antigravity のプラン名（例: `Pro`）。未設定なら `AG`。`agy` からは取れないため手で書く |
+| `STATUSLINE_AG_HIDE` | 未設定 | 6 行目で出さないグループ。表示名（例: `Claude/GPT`）か `agy` の元のグループ名をカンマ区切りで書く。大文字小文字は問わない。キャッシュには全グループが残る |
 | `STATUSLINE_AGY_BIN` | 自動検出 | `agy` のパス。既定は `~/.local/bin/agy`（Windows は `%LOCALAPPDATA%\agy\bin\agy.exe` も）、次に `PATH`（cmux 同梱のラッパーは飛ばす）。空文字で Antigravity の取得を無効化 |
 | `STATUSLINE_AGY_TIMEOUT_MS` | `30000` | `agy usage` を打ち切るまでの時間（ミリ秒） |
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
@@ -288,7 +308,7 @@ Claude Code は、起動するコマンドへ環境変数 `CLAUDE_CODE_SESSION_I
 
 > **注意**: ゲートウェイの回帰テストが本番と同じログへ書き込む構成だと、テスト実行のたびに偽の経路が表示されます。`STATUSLINE_ROUTE_IGNORE_PROVIDERS` に偽サーバ名を並べてください。
 
-### 残額（6 行目の `OR $12.3`）
+### 残額（7 行目の `OR $12.3`）
 
 背景フェッチャが `GET /api/v1/key` と `/api/v1/credits` を叩き、キャッシュへ書きます。statusline 本体はキャッシュを読むだけです。
 
@@ -301,7 +321,24 @@ Claude Code は、起動するコマンドへ環境変数 `CLAUDE_CODE_SESSION_I
 
 着色は**残額の絶対値**で決めます（$15 超=緑 / $15 以下=黄 / $10 以下=赤 / $5 以下=紫）。上限に対する割合ではなく「あと何ドル使えるか」で危険度が決まるためです。クレジットを買い足せば自動的に上限側へ切り替わります。同じキーを複数環境で使い回している場合、この値は**それらの合算**になります。
 
-## Antigravity の枠（5 行目）
+## Codex の枠（5 行目）
+
+ChatGPT のプラン（Plus など）に含まれる **Codex の使用枠**です。背景フェッチャが Codex CLI の `app-server` を
+短く起動し、枠の使用率とプラン名を聞いてキャッシュへ書きます（1 回 1 秒以内）。
+
+```
+󰭹 Plus │ 5h 42% ( 1:18am) │ 7d 7% ( 12/31 5:41pm)       # 正常
+󰭹 Plus │ 5h 42% │ 7d 7% │  45分前 (codex 要ログイン)      # 取得が止まっている
+```
+
+- 出しているのは Codex の枠です。ChatGPT の画面での会話の回数制限は、この応答に含まれません。
+- 会話は始めないので、**枠は減りません**。ログイン情報のファイルも読みません（ログインの更新も含めて Codex CLI に任せます）。
+- 枠の名前（`5h`・`7d`）は、応答に入っている枠の長さから付けます。5 時間枠の無いプランなら 7d だけが出ます。
+- 値は**使用率**で、色は他の枠と同じしきい値です。リセット時刻を過ぎた枠は、次の取得を待たずに 0% として出します。
+- 6 行目の `Claude/GPT`（Antigravity で GPT を使う枠）とは別勘定です。
+- 取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます。
+
+## Antigravity の枠（6 行目）
 
 Google の Antigravity CLI（`agy`）が入っていてログイン済みなら、背景フェッチャが `agy usage --json` を
 実行して枠の使用率をキャッシュへ書きます（`agy` は 1 回 5〜6 秒かかるので、描画の中では実行しません）。
@@ -325,7 +362,7 @@ Google の Antigravity CLI（`agy`）が入っていてログイン済みなら�
 - `agy` を実行するたびにログファイルが 1 つ増えるのを避けるため、macOS では `--log-file /dev/null` を付けて実行します。Windows の `agy` は NUL デバイスを受け付けないので、一時ディレクトリの `claude-statusline-agy.log` へ向けます（実行のたびに上書きされ、増えません）。
 - 取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます。ログインが切れているときだけ「agy 要ログイン」と理由を出します。
 
-## ロゴ画像（4・5 行目の先頭と 5 行目のグループ名）
+## ロゴ画像（4〜6 行目の先頭と 6 行目のグループ名）
 
 端末が **Ghostty**（cmux に内蔵のものを含む）か **Orca**（Kitty の画像方式を有効にしたもの）で、ロゴの PNG が
 置いてあれば、次の場所にロゴ画像を出します（どれも 2 マス）。置いていないファイルの場所は、従来の記号か文字のままです。
@@ -333,10 +370,10 @@ Windows は Orca の中だけで出します。
 
 | ファイル | 出る場所 | 無いとき |
 | --- | --- | --- |
-| `claude.png` | 4 行目の先頭。5 行目の `Claude/GPT` の左側にも使う | 記号 `󰜦` |
-| `antigravity.png` | 5 行目の先頭 | 記号 `󱓞` |
-| `gemini.png` | 5 行目の `Gemini` の代わり | 文字 `Gemini` |
-| `openai.png` | 5 行目の `Claude/GPT` の右側（`claude.png` と 2 つそろったときだけ）。暗い背景で見えるよう白で作る | 文字 `Claude/GPT` |
+| `claude.png` | 4 行目の先頭。6 行目の `Claude/GPT` の左側にも使う | 記号 `󰜦` |
+| `antigravity.png` | 6 行目の先頭 | 記号 `󱓞` |
+| `gemini.png` | 6 行目の `Gemini` の代わり | 文字 `Gemini` |
+| `openai.png` | 5 行目の先頭。6 行目の `Claude/GPT` の右側にも使う（`claude.png` と 2 つそろったときだけ）。暗い背景で見えるよう白で作る | 記号 `󰭹`・文字 `Claude/GPT` |
 
 1. ロゴの PNG（背景透過）を `~/.claude/statusline-logos/` に置く（Windows では `%USERPROFILE%\.claude\statusline-logos\`）
    （**ロゴは各社の商標のため、このリポジトリには入れていません**。各社の公式の素材から用意してください）
@@ -364,6 +401,7 @@ Windows では、送り手が PowerShell の小さな下請け（`logo-send-win.
 - **OAuth トークンのリフレッシュは自前ではしません。** Keychain のトークンが期限切れの間は背景取得を丸ごと見送ります（1 回も叩きません）。Claude Code の対話セッションは更新したトークンを Keychain に書き戻さないため、期限切れを見つけたら `claude -p 'ok' --model haiku` を 1 回だけ起動して本体に書き戻させます（最短 30 分間隔・haiku への極小の 1 往復。`STATUSLINE_CLAUDE_BIN=''` で無効化）。ログインそのものの期限（約 30 日・使っても延びません）は `claude -p` では直せないので、期限の 5 日前から 4 行目に `ログイン残り 3日` と出し、切れたあとは「ログイン期限切れ・claude auth login で復帰」と表示します。読むのは既定の保存先（`~/.claude` 側のログイン）だけです。`CLAUDE_CONFIG_DIR` で設定ディレクトリを分けていたり、`CLAUDE_CODE_OAUTH_TOKEN` で認証していたりしても、書き戻しの `claude -p` にはどちらも渡さず、ユーザー設定も読ませません（その `env` にしか無い値は届きません）。
 - **再描画はアイドル約 1fps・アクティブ約 3fps が上限**です（`refreshInterval` は整数秒のみ）。滑らかなアニメーションは構造的に実現できないため、配色は静的グラデーションを採用しています。
 - **truecolor 非対応の端末では色が近似表示**になります。
+- **Codex の枠は、Codex CLI の `app-server` の応答に頼っています。** CLI の説明で「experimental」とされている機能なので、更新で形が変わると「応答形式の変化」と出るか、経過時間だけが付いて、値は最後に取れたまま薄く落ちます。
 - **Antigravity の枠は `agy usage --json` の出力に頼っています。** 形が保証された経路ではないので、`agy` の更新で形が変わると「応答形式の変化」と出て、値は最後に取れたまま薄く落ちます。
 - **ロゴ画像を自動で出すのは Ghostty（macOS）と Orca（macOS・Windows）だけです。** Kitty の画像方式（Unicode プレースホルダ）に対応した他の端末でも動く見込みですが、`STATUSLINE_LOGOS=on` で自己責任で有効にしてください。対応していない端末では豆腐（□）になります。Windows は Orca の中だけで確かめています（Windows Terminal などでは確かめていないので、自動では出しません）。
 - **ロゴ画像の送り手は、Claude Code の画面出力とは別に端末へ書き込みます。** 書き込みは 1 回 100 バイト台で、既定では 60 秒に 1 回です。Claude Code の大きな描画と重なった瞬間に 1 フレームだけ表示が乱れる可能性は否定できません（気になる場合は `STATUSLINE_LOGOS=off`）。

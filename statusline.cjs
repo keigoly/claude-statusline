@@ -9,11 +9,13 @@
  *        モデル別週間枠 [[stale] 経過時間]   ← Pro/Max/Ultra のみ・初回応答後に出現
  *        5h は 5 時間枠のあるプランだけ（検証済みの Ultra には無い）
  *        プラン種別とモデル別週間枠は背景取得。古い間は薄く落として経過時間を赤で添える
- *   5) [Antigravity] AG プラン │ グループごとの 5h・7d 使用率 ([reset] リセット) [[stale] 経過時間]
+ *   5) [OpenAI] ChatGPT のプラン │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) [[stale] 経過時間]
+ *        Codex の枠。Codex CLI の背景取得。Codex CLI が無い・一度も取れていなければ行ごと出ない
+ *   6) [Antigravity] AG プラン │ グループごとの 5h・7d 使用率 ([reset] リセット) [[stale] 経過時間]
  *        agy usage の背景取得。agy が無い・一度も取れていなければ行ごと出ない
- *   6) [wallet] OR/RP/Anlas 残額（2026-12-11 に 4 行目から移した）
- *   7) [pr] PR #番号
- *   4・5 行目の先頭は、Ghostty か Orca でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
+ *   7) [wallet] OR/RP/Anlas 残額（2026-12-11 に 4 行目から移した）
+ *   8) [pr] PR #番号
+ *   4〜6 行目の先頭は、Ghostty か Orca でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
  *
  * stdin: Claude Code が渡す JSON（https://code.claude.com/docs/en/statusline 準拠）。
  *   model.display_name … 現在セッションのモデル
@@ -52,12 +54,13 @@ const ICONS = {
     inflight: '\u{22EF}', // ⋯ (生成中。route と同じく等幅で必ず出る字形に限る)
     warn:   '\u{F071}',  //  (warning triangle。運用違反の印)
     stale:  '\u{F017}',  //  (clock。背景取得が止まって値が古い印)
+    gpt:    '\u{F0B79}', // 󰭹 (chat。ChatGPT の行。ロゴ画像を出せないときの代わり)
     ag:     '\u{F14DE}', // 󱓞 (rocket launch。Antigravity の行。ロゴ画像を出せないときの代わり)
     wallet: '\u{F0584}', // 󰖄 (wallet。残額の行)
   },
   emoji: {
     folder: '📁', repo: '🐙', branch: '🌿', ctx: '🧠', model: '💪', rate: '💰', pr: 'PR', reset: '🔄',
-    route: '→', inflight: '⋯', warn: '⚠', stale: '🕒', ag: '🚀', wallet: '👛',
+    route: '→', inflight: '⋯', warn: '⚠', stale: '🕒', gpt: '💬', ag: '🚀', wallet: '👛',
   },
 };
 const I = ICONS[ICON_SET] || ICONS.nerd;
@@ -84,7 +87,7 @@ const ic = (g) => `${C.orange}${g}${C.reset}`;
 
 // ---- ロゴ画像（Kitty の画像方式・Unicode プレースホルダ・2026-12-11）----
 //
-// Claude の行と Antigravity の行の先頭に、記号ではなくロゴ画像を出す。仕組みは 2 段ある。
+// Claude・ChatGPT・Antigravity の行の先頭に、記号ではなくロゴ画像を出す。仕組みは 2 段ある。
 //   ① 画像の本体は、背景の送り手（logo-send.cjs）が端末へ直接送る。送るのはファイルの場所だけ
 //      （Kitty の t=f）なので、1 回 100 バイト台で済む
 //   ② 本体は、送ってある画像を指す「プレースホルダ文字」を出すだけ。U+10EEEE に位置を表す結合文字を
@@ -102,8 +105,8 @@ const LOGO_DIR = process.env.STATUSLINE_LOGO_DIR || path.join(os.homedir(), '.cl
 const LOGOS = {
   claude:      { id: 0x5C0001, file: 'claude.png' },
   antigravity: { id: 0x5C0002, file: 'antigravity.png' },
-  gemini:      { id: 0x5C0003, file: 'gemini.png' },  // 5 行目のグループ名の代わり（2026-12-12）
-  openai:      { id: 0x5C0004, file: 'openai.png' },  // 同上。Claude/GPT は claude と並べる
+  gemini:      { id: 0x5C0003, file: 'gemini.png' },  // 6 行目のグループ名の代わり（2026-12-12）
+  openai:      { id: 0x5C0004, file: 'openai.png' },  // 5 行目の先頭。6 行目の Claude/GPT でも claude と並べる
 };
 // 画像を送り直す間隔（秒）。端末が画像を捨てる条件（画面の全消去・リセットなど）をすべては
 // 確かめていないため、送ってあるはずでも一定時間ごとに送り直す（消えても最長この時間で戻る）。
@@ -664,7 +667,47 @@ function renderScoped(b, stale) {
   return `${nm} ${paint(pct, barColor(b.percent))}`;
 }
 
-// ---- Antigravity の枠（5 行目・2026-12-11）----
+// ---- ChatGPT プランの Codex の枠（5 行目・2026-12-25）----
+// 値は背景フェッチャが Codex CLI の app-server から取ってキャッシュの codex に置いたもの。
+// 放っておいても直らない失敗だけ理由を出す（STALE_REASON と同じ考え方）。
+const CODEX_STALE_REASON = { not_logged_in: 'codex 要ログイン', schema: '応答形式の変化' };
+
+// 枠の長さ（分）→ "5h" / "7d"。長さは先方が返すので、ほかの長さになっても名前が付くようにする。
+function fmtWindow(min) {
+  if (min % 1440 === 0) return `${min / 1440}d`;
+  return min % 60 === 0 ? `${min / 60}h` : `${min}m`;
+}
+
+function renderCodex(cx) {
+  if (!cx || cx.status === 'not_installed' || !Array.isArray(cx.windows) || !cx.windows.length) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const age = cx.lastSuccessAt ? Math.max(0, nowSec - cx.lastSuccessAt) : null;
+  const stale = age == null || age >= STALE_SEC;
+  // "plus" → "Plus"。行頭の印が ChatGPT を示すので、ほかの行と同じくプラン名だけにする。
+  const plan = cx.plan ? cx.plan.charAt(0).toUpperCase() + cx.plan.slice(1) : 'GPT';
+  const seg = [stale ? `${C.dim}${plan}${C.reset}` : `${C.gold}${plan}${C.reset}`];
+  for (const w of cx.windows) {
+    if (!w || typeof w.used !== 'number' || typeof w.minutes !== 'number') continue;
+    const win = fmtWindow(w.minutes);
+    // リセット時刻を過ぎた枠は 0 として扱う（キャッシュは最大 5 分古い。Antigravity の行と同じ）。
+    const passed = !!(w.resetsAt && w.resetsAt <= nowSec);
+    const used = passed ? 0 : Math.round(w.used);
+    if (stale) { seg.push(`${C.dim}${win} ${used}%${C.reset}`); continue; }
+    let s = `${win} ${paint(used + '%', barColor(used))}`;
+    if (w.resetsAt && !passed) {
+      s += ` ${C.dim}(${ic(I.reset)}${C.dim} ${w.minutes < 1440 ? fmtTime(w.resetsAt) : fmtDateTime(w.resetsAt)})${C.reset}`;
+    }
+    seg.push(s);
+  }
+  if (seg.length < 2) return null;
+  if (stale && age != null) {
+    const why = CODEX_STALE_REASON[cx.status];
+    seg.push(`${ic(I.stale)} ${paint(fmtAge(age) + '前', C.red)}${why ? ` ${C.dim}(${why})${C.reset}` : ''}`);
+  }
+  return `${lead('openai', I.gpt)}${seg.join(SEP)}`;
+}
+
+// ---- Antigravity の枠（6 行目・2026-12-11）----
 // 値は背景フェッチャが `agy usage --json` から取ってキャッシュの antigravity に置いたもの。
 // 枠はモデルのグループごとに 5 時間枠と週次枠があり、グループ内のモデルが共有する。
 // Antigravity で Claude を使うと減るのはここ（Claude・GPT 系）で、4 行目の Claude Code の枠とは別勘定。
@@ -850,11 +893,15 @@ function render(data) {
   }
   if (seg4.length) lines.push(`${lead('claude', I.rate)}${seg4.join(SEP)}`);
 
-  // 5) Antigravity（agy が無い・一度も取れていなければ行ごと出ない）
+  // 5) ChatGPT プランの Codex の枠（Codex CLI が無い・一度も取れていなければ行ごと出ない）
+  const cxLine = renderCodex(usage && usage.codex);
+  if (cxLine) lines.push(cxLine);
+
+  // 6) Antigravity（agy が無い・一度も取れていなければ行ごと出ない）
   const agLine = renderAntigravity(usage && usage.antigravity);
   if (agLine) lines.push(agLine);
 
-  // 6) 残額（2026-12-11 に 4 行目から移した。4 行目はプランの枠だけにする）
+  // 7) 残額（2026-12-11 に 4 行目から移した。4 行目はプランの枠だけにする）
   const seg6 = [];
   // OpenRouter 残額（背景キャッシュ由来）。min(クレジット残高, キー期間上限残) = 実際に使い切れる額。
   // 着色は balanceColor（残額の絶対値）。使用率ではなく「あと何ドル使えるか」で危険度が決まるため。
@@ -891,7 +938,7 @@ function render(data) {
   }
   if (seg6.length) lines.push(`${ic(I.wallet)} ${seg6.join(SEP)}`);
 
-  // 7) PR
+  // 8) PR
   if (pr && pr.number) {
     lines.push(`${ic(I.pr)} ${C.yellow}${C.underline}#${pr.number}${C.reset}`);
   }

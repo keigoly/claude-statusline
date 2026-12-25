@@ -30,6 +30,8 @@
  *   organization.plan_display_name を planName へ写す（tier は識別子のまま残す）。
  * 2026-12-11 追加: Antigravity（Google）の 5 時間枠と週次枠を `agy usage --json` から取り、
  *   cache.antigravity へ載せる（後述 fetchAntigravity）。他の系統とは独立に取得する。
+ * 2026-12-25 追加: ChatGPT プランの Codex の枠（5 時間・週次）とプラン名を、公式の Codex CLI の
+ *   app-server に聞いて cache.codex へ載せる（後述 fetchCodex）。これも他の系統とは独立。
  *
  * 応答スキーマ（実測・2026-07 / Claude Code v2.1.210）:
  *   { five_hour:{utilization,resets_at}, seven_day:{...},
@@ -41,7 +43,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync, execFile, spawnSync } = require('node:child_process');
+const { execSync, execFile, spawn, spawnSync } = require('node:child_process');
 
 const CACHE = path.join(os.homedir(), '.claude', 'statusline-usage-cache.json');
 const LOCK = CACHE + '.lock';
@@ -317,6 +319,122 @@ async function fetchAntigravity(prev, nowSec) {
   return { groups: out, lastSuccessAt: nowSec, lastAttemptAt: nowSec, status: 'ok' };
 }
 
+// Codex の app-server の待ち時間上限（ms）。実測 0.4〜0.6 秒。statusline 側のロック（90 秒）の内側に収める。
+const CODEX_TIMEOUT_MS = Number(process.env.STATUSLINE_CODEX_TIMEOUT_MS) || 20000;
+// app-server のログ（SQLite）の置き場。渡さないと ~/.codex のログへ 5 分ごとの取得の分が混ざる。
+// 繰り返し実行しても増え続けない（2026-12-25 実測・約 49KB のまま）。
+const CODEX_LOG_DIR = path.join(os.tmpdir(), 'claude-statusline-codex');
+
+// Codex CLI の実体。STATUSLINE_CODEX_BIN は上書き用（空文字で機能ごと無効化）。
+// 既定は ~/.local/bin → PATH → ChatGPT のデスクトップ版に同梱のもの（macOS）の順。
+// PATH では cmux のラッパーを飛ばす（agy と同じ理由。codex は cmux.app の外の cmux-cli-shims にもある）。
+function codexBinary() {
+  if (process.env.STATUSLINE_CODEX_BIN !== undefined) return process.env.STATUSLINE_CODEX_BIN || null;
+  const name = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const cands = [path.join(os.homedir(), '.local', 'bin', name)];
+  for (const d of (process.env.PATH || '').split(path.delimiter)) {
+    if (d && !/cmux\.app|cmux-cli-shims/i.test(d)) cands.push(path.join(d, name));
+  }
+  if (process.platform === 'darwin') {
+    const inApp = 'ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex';
+    cands.push(path.join('/Applications', inApp), path.join(os.homedir(), 'Applications', inApp));
+  }
+  for (const c of cands) {
+    try { fs.accessSync(c, fs.constants.X_OK); return c; } catch (_) {}
+  }
+  return null;
+}
+
+/**
+ * app-server を 1 回起動し、account/rateLimits/read の応答を受け取ったら終わらせる。
+ * やり取りは標準入出力の 1 行 1 JSON（initialize → initialized → account/rateLimits/read）。
+ * 会話は始めないので、枠は減らない。例外は投げず { result } か { fail, message } を返す。
+ */
+function readCodexRateLimits(bin) {
+  return new Promise((resolve) => {
+    let child, timer, buf = '', settled = false;
+    const done = (v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      // 入出力も閉じる。ラッパー経由の codex だと、kill がラッパーにしか届かず孫が残ることがある
+      // （孫は標準入力が閉じたのを見て終わる。こちらも出力の終わりを待たずに済む）。
+      try { child.stdin.destroy(); child.stdout.destroy(); child.kill(); } catch (_) {}
+      resolve(v);
+    };
+    try {
+      fs.mkdirSync(CODEX_LOG_DIR, { recursive: true });
+      child = spawn(bin, ['app-server', '--log-dir', CODEX_LOG_DIR],
+        { cwd: os.tmpdir(), stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+    } catch (_) { resolve({ fail: 'error' }); return; }
+    timer = setTimeout(() => done({ fail: 'timeout' }), CODEX_TIMEOUT_MS);
+    child.on('error', (e) => done({ fail: e && e.code === 'ENOENT' ? 'not_installed' : 'error' }));
+    child.on('close', () => done({ fail: 'error' })); // 応答の前に終わった
+    child.stdin.on('error', () => {});                // 先に終わった相手への書き込み（EPIPE）。close 側で扱う
+    const send = (o) => child.stdin.write(JSON.stringify(o) + '\n');
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      buf += d;
+      for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        let m;
+        try { m = JSON.parse(line); } catch (_) { continue; }
+        if (!m || (m.id !== 1 && m.id !== 2)) continue; // 通知は読み飛ばす
+        if (m.error) { done({ fail: 'error', message: String(m.error.message || '') }); return; }
+        if (m.id === 1) {
+          send({ method: 'initialized' });
+          send({ id: 2, method: 'account/rateLimits/read' });
+        } else { done({ result: m.result }); return; }
+      }
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'claude-statusline', version: '1.0' } } });
+  });
+}
+
+/**
+ * ChatGPT プランの Codex の枠（2026-12-25 追加・codex-cli 0.180.0-alpha.5.1 で実測）。
+ *
+ * account/rateLimits/read の応答のうち、rateLimits（Codex 本体の枠）だけを使う。
+ *   { rateLimits: { planType:"plus",
+ *       primary:   { usedPercent:0, windowDurationMins:300,   resetsAt:1798223555 },
+ *       secondary: { usedPercent:0, windowDurationMins:10080, resetsAt:1798810355 } }, ... }
+ * 値は「使った」割合で、Claude の行と向きが同じ。どちらの枠が 5 時間かは primary / secondary では決めず、
+ * windowDurationMins で見分ける（枠が 1 本のプランでも名前を取り違えないため）。
+ *
+ * ログイン情報（~/.codex/auth.json）はここでは読まない。更新も含めて Codex CLI に任せる。
+ *
+ * 戻り値の考え方は fetchAntigravity と同じ（失敗時は前回の値を保ち、status と lastAttemptAt だけ進める）。
+ */
+async function fetchCodex(prev, nowSec) {
+  const keep = (status) => {
+    if (!prev) return status === 'not_installed' ? null : { plan: null, windows: [], lastSuccessAt: null, lastAttemptAt: nowSec, status };
+    return Object.assign({}, prev, { lastAttemptAt: nowSec, status });
+  };
+  const bin = codexBinary();
+  if (!bin) return keep('not_installed');
+
+  const r = await readCodexRateLimits(bin);
+  if (r.fail) {
+    // 未ログインと API キーでのログインは、どちらも「authentication required」の文言で返る。
+    const auth = /auth|log ?in|sign(ed)? ?in|unauthorized|\b401\b/i.test(r.message || '');
+    return keep(r.fail === 'error' && auth ? 'not_logged_in' : r.fail);
+  }
+  const rl = r.result && r.result.rateLimits;
+  const windows = [];
+  for (const w of [rl && rl.primary, rl && rl.secondary]) {
+    if (!w || typeof w.usedPercent !== 'number' || typeof w.windowDurationMins !== 'number') continue;
+    windows.push({
+      minutes: w.windowDurationMins,
+      used: Math.min(100, Math.max(0, w.usedPercent)),
+      resetsAt: toEpochSec(w.resetsAt),
+    });
+  }
+  if (!windows.length) return keep('schema');
+  windows.sort((a, b) => a.minutes - b.minutes);
+  return { plan: cleanPlanName(rl.planType), windows, lastSuccessAt: nowSec, lastAttemptAt: nowSec, status: 'ok' };
+}
+
 /**
  * Claude Code の OAuth 資格情報を読む（読むだけ・書かない）。
  *
@@ -487,20 +605,22 @@ async function main() {
   const prev = readCache();
   const nowSec = Math.floor(Date.now() / 1000);
 
-  // 課金元と Antigravity は Anthropic 側の成否と独立に取る（片方が落ちても他方は出続ける）。
-  const [or, rp, nai, ag] = await Promise.all([
+  // 課金元と Antigravity・Codex は Anthropic 側の成否と独立に取る（片方が落ちても他方は出続ける）。
+  const [or, rp, nai, ag, cx] = await Promise.all([
     fetchOpenRouter(), fetchRunPod(), fetchNovelAI(),
     fetchAntigravity(prev && prev.antigravity, nowSec),
+    fetchCodex(prev && prev.codex, nowSec),
   ]);
 
   // Anthropic の結果を載せる土台。前回値を引き継いだうえで残額だけ今回値で上書きする。
   // 今回取れなければ前回値を残す（残額は緩やかにしか動かないため、欠落より鮮度落ちを選ぶ）。
-  // antigravity は失敗時も前回値を中に保った状態が返るので、そのまま入れる。
+  // antigravity と codex は失敗時も前回値を中に保った状態が返るので、そのまま入れる。
   const base = Object.assign({}, prev || {}, {
     openrouter: or || (prev && prev.openrouter) || null,
     runpod: rp || (prev && prev.runpod) || null,
     novelai: nai || (prev && prev.novelai) || null,
     antigravity: ag,
+    codex: cx,
   });
 
   // ---- Anthropic 側だけが持つ取得スケジュール ----
