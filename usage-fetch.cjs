@@ -43,7 +43,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync, execFile, spawn, spawnSync } = require('node:child_process');
+const { execSync, execFile, execFileSync, spawn, spawnSync } = require('node:child_process');
 
 const CACHE = path.join(os.homedir(), '.claude', 'statusline-usage-cache.json');
 const LOCK = CACHE + '.lock';
@@ -798,4 +798,31 @@ async function main() {
   unlock();
 }
 
-main().catch(() => unlock());
+// ---- 自分の更新（任意・2026-12-27）----
+// STATUSLINE_SELF_UPDATE=1 のときだけ、この clone の main を origin/main まで早送りする。何台もの機械で使っていると、
+// 1 台で直しても、ほかの機械は手で `git pull` するまで古い表示のまま残るため。
+// ただ早送りできるときにしか動かない。ほかのブランチにいる・手元に変更がある・枝分かれしている・通信できない・
+// 新しい版の構文が壊れている、のどれでも何もせず、次の取得のときにまた試す。
+// 値をキャッシュに書いてロックを放したあとに動かすので、時間がかかっても表示には響かない。
+const SELF_FILES = ['statusline.cjs', 'usage-fetch.cjs', 'logo-send.cjs'];
+function selfUpdate() {
+  if (process.env.STATUSLINE_SELF_UPDATE !== '1') return;
+  try {
+    const cwd = path.dirname(fs.realpathSync(__filename));
+    if (!fs.existsSync(path.join(cwd, '.git'))) return; // clone ではなく、ファイルだけを置いた場所
+    const run = (cmd, args, input) => execFileSync(cmd, args, {
+      cwd, input, encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+      env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' }),
+    }).trim();
+    const git = (...args) => run('git', args);
+    if (git('symbolic-ref', '--short', 'HEAD') !== 'main') return;
+    if (git('status', '--porcelain', '--untracked-files=no')) return;
+    git('fetch', '--quiet', 'origin', 'main');
+    const next = git('rev-parse', 'FETCH_HEAD');
+    if (next === git('rev-parse', 'HEAD')) return;
+    for (const f of SELF_FILES) run(process.execPath, ['--check', '-'], git('show', `${next}:${f}`));
+    git('merge', '--quiet', '--ff-only', next);
+  } catch (_) {}
+}
+
+main().catch(() => unlock()).then(selfUpdate);

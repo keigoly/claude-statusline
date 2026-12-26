@@ -394,6 +394,17 @@ Codex の枠と残額は、どの機械で見ても同じ値なのに、取れ�
 - 共有フォルダが無ければ作らずに何もしない。パスを書き間違えたときに、同期されない場所へ書き続けないため
 - ほかの機械から来た文字列（プラン名）は、制御文字を落としてから端末へ出す
 
+## 自分の更新 (`STATUSLINE_SELF_UPDATE`・2026-12-27)
+
+表示を直しても、ほかの機械は手で `git pull` するまで古い版のまま残る。止まっていた機械は、反映の作業からも漏れる。
+`usage-fetch.cjs` の `selfUpdate()` は、値の取得が済んだあとに `origin/main` を見て、ただ早送りできるときだけ取り込む。
+
+- **既定は無効。** 有効にすると `origin` に入ったものが確認なしで動くので、使う人が選ぶ
+- `main` にいて、追跡しているファイルに変更が無いときだけ動く。作業中のツリーや worktree には触らない
+- 取り込む前に、新しい版の `.cjs` を `node --check` に通す。構文が壊れた版が入ると、全部の機械で表示が消えるため
+- `.git` が同じフォルダに無ければ動かない。ファイルだけを dotfiles の repo などに置いている人の repo を動かさないため
+- 失敗は記録しない。次の取得のときにまた試すので、直れば追いつく
+
 ## Codex の枠 (5 行目・2026-12-25)
 
 ChatGPT プランの枠を、Claude の行と Antigravity の行の間に足した。**この日より前の日付の節にある「5 行目」
@@ -836,6 +847,23 @@ echo '{broken' > $H/share/usage/c.json; r; rm -rf $H/share; r   # ④ 壊れた�
 書く側は、`STATUSLINE_KEYCHAIN_SERVICE=none` などで本物に触れない形（「プラン名」の試験と同じ）で
 `STATUSLINE_SHARE_DIR` を付けて動かす。必ず通すパターン: 取得成功・トークン無し・429・クールダウン中（どれも書く）、
 フォルダが無い・書けない（落ちずにキャッシュだけ書く）、未設定（何も書かない）、借りた値が自分のファイルに入らない。
+
+### 自分の更新（一時の origin と clone で）
+
+```sh
+S=$(mktemp -d); mkdir -p $S/h/.claude; git init -q -b main $S/o; cp *.cjs $S/o/
+c() { git -C $S/o add -A; git -C $S/o -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
+c 1; git clone -q $S/o $S/c; echo '// 2' >> $S/o/statusline.cjs; c 2
+u() { env HOME=$S/h STATUSLINE_KEYCHAIN_SERVICE=none STATUSLINE_CLAUDE_BIN= STATUSLINE_AGY_BIN= STATUSLINE_CODEX_BIN= "$@" node $S/c/usage-fetch.cjs
+      git -C $S/c log --oneline -1; }
+u                                   # ① 未設定 → 1 のまま
+echo '//' >> $S/c/logo-send.cjs; u STATUSLINE_SELF_UPDATE=1; git -C $S/c checkout -q .   # ② 手元に変更 → 1 のまま
+u STATUSLINE_SELF_UPDATE=1          # ③ 2 になる
+echo 'const a = ;' > $S/o/statusline.cjs; c 3; u STATUSLINE_SELF_UPDATE=1                 # ④ 構文が壊れた版 → 2 のまま
+```
+
+ほかに通すパターン: ほかのブランチ・detached・枝分かれ・通信できない（どれも動かない）、管理外のファイルがある（動く）、
+別の repo の中にファイルだけを置いた場合（その repo は動かない）。
 
 ### 5〜7 行目とロゴ
 

@@ -258,6 +258,22 @@ Codex の枠と残額は、ログインした機械と API キーを置いた機
 - 取っている機械が止まると値は古くなり、薄く落ちて経過時間が付きます
 - `logos/` に置いたロゴの PNG は、手元に無い機械でも使われます
 
+### 11.（任意）新しい版に自動で追従する
+
+`git clone` で入れているなら、`STATUSLINE_SELF_UPDATE` を `1` にすると、背景取得のたび（既定 5 分ごと）に `origin/main` を見て、
+新しい版があれば早送り（`git merge --ff-only`）で取り込みます。何台もの機械で使っていて、1 台ずつ `git pull` したくないときに使います。
+
+```json
+{
+  "env": {
+    "STATUSLINE_SELF_UPDATE": "1"
+  }
+}
+```
+
+`main` 以外のブランチにいる、手元に変更がある、枝分かれしている、新しい版の構文が壊れている、のどれかなら何もしません。
+**`origin` に入った変更が、確認なしでそのまま動くようになります。** 自分で管理している repo（fork を含む）を `origin` にしているときだけ有効にしてください。
+
 ## 設定
 
 すべて環境変数です。`settings.json` の `env` に書けます。**未設定でも動作し、該当機能が出ないだけです**（fail-open）。
@@ -288,6 +304,7 @@ Codex の枠と残額は、ログインした機械と API キーを置いた機
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
 | `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png` / `gemini.png` / `openai.png`）を置くディレクトリ |
 | `STATUSLINE_LOGO_RESEND_SEC` | `60` | ロゴ画像を端末へ送り直す間隔（秒） |
+| `STATUSLINE_SELF_UPDATE` | 未設定 | `1` で、clone の `main` を背景取得のたびに `origin/main` まで早送りする（上の「新しい版に自動で追従する」） |
 | `STATUSLINE_SHARE_DIR` | 未設定 | 機械の間で同期しているフォルダ。Codex の枠・残額・ロゴを分け合う（上の「複数の機械で同じ表示にする」） |
 
 ## OpenRouter 連携
