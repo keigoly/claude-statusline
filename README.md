@@ -38,7 +38,8 @@ Node のスクリプトだけで動き、依存パッケージはありません
 
 行数は固定ではありません。Git 管理外のディレクトリでは 2 行目が消えて全体が 1 行短くなります。
 
-**4 行目のうち、プラン種別とモデル別週間枠だけは背景取得**です（stdin に載らないため）。取得が止まると
+**4 行目のうち、プラン種別とモデル別週間枠は背景取得**です（stdin に載らないため）。5h・7d は、Claude Code が渡す値と
+背景取得の値の、**あとから届いたほう**を出します（渡される値は、待機中は最後の応答のまま変わらず、開いた直後は無いこともあるため）。取得が止まると
 前回の値がそのまま出続けてしまうので、**古くなった時点で値を薄く落とし、経過時間を赤で添えます**。
 
 ```
@@ -54,7 +55,7 @@ Node のスクリプトだけで動き、依存パッケージはありません
 名前は Anthropic が返す表示名をそのまま使うため、**プランが改称されてもコードの変更なしで追従します**
 （2026-10-30 に Max 5x は Max、Max 20x は Ultra へ改称されました）。
 
-5h は Claude Code が 5 時間枠を渡しているときだけ出ます。検証済みの Ultra には 5 時間枠が無いので、
+5h は 5 時間枠のあるプランでだけ出ます。検証済みの Ultra には 5 時間枠が無いので、
 4 行目はプラン種別の次が 7d になります。
 
 **色の意味**
@@ -105,12 +106,15 @@ ln -s ~/src/claude-statusline/statusline.cjs ~/.claude/statusline.cjs
   "statusLine": {
     "type": "command",
     "command": "/usr/bin/env node /Users/you/.claude/statusline.cjs",
-    "padding": 0
+    "padding": 0,
+    "refreshInterval": 30
   }
 }
 ```
 
-`refreshInterval` は不要です（配色が静的なため）。
+`refreshInterval` は、操作していない間も描き直す間隔（秒）です。**付けないと、待機中のセッションは最後に描いた表示のまま
+止まります**（ほかのセッションで使った分も、背景で取り直した値も、次に操作するまで出ません）。背景取得は既定 5 分ごとなので、
+30 秒で足ります。書き足せば、開いているセッションにもそのまま効きます。
 
 ### 4. 動作を確認する
 
@@ -163,7 +167,8 @@ cp integrations/orca/statusline-orca.sh ~/.claude/statusline-orca.sh
   "statusLine": {
     "type": "command",
     "command": "sh \"$HOME/.claude/statusline-orca.sh\"",
-    "padding": 0
+    "padding": 0,
+    "refreshInterval": 30
   }
 }
 ```
@@ -229,6 +234,52 @@ node -e 'console.log(require(require("os").homedir() + "/.claude/statusline-usag
 
 `status` が `ok` なら取れています。`not_logged_in` は、ログインが切れているか、API キーでログインしています（API キーにはプランの枠がありません）。
 
+### 10.（任意）複数の機械で同じ表示にする
+
+Codex の枠と残額は、ログインした機械と API キーを置いた機械でしか取れません。機械の間で同期しているフォルダ
+（Syncthing など）を 1 つ用意すると、取れた機械の値がほかの機械にも出ます。ログインや API キーを機械ごとに配る必要はありません。
+
+1. 同期するフォルダを 1 つ作る（例: `~/.claude/statusline-share`。`~/.claude` そのものは同期しないでください）
+2. それぞれの機械で、`env` にその場所を書く（場所は機械ごとに違っていて構いません。Windows も `/` 区切りで書けます）
+
+```json
+{
+  "env": {
+    "STATUSLINE_SHARE_DIR": "/Users/you/.claude/statusline-share"
+  }
+}
+```
+
+各機械の背景フェッチャが `usage/<機械>@<ユーザー>.json` に自分で取った値を書き、statusline は、**自分で取れないものと古いものだけ**を
+いちばん新しいファイルから借ります。
+
+- 入るのは Codex の枠と残額だけです。API キーやトークンは入りません
+- どの機械でも、同じ ChatGPT のアカウントと同じ API キーを使っている前提です。違うものが混ざると、借りる機械では値が行き来します
+- Claude と Antigravity の枠は分け合いません（機械ごとに違うアカウントでログインしていることがあるため）
+- 取っている機械が止まると値は古くなり、薄く落ちて経過時間が付きます
+- `logos/` に置いたロゴの PNG は、手元に無い機械でも使われます
+- フォルダは、手元に実体があるものにしてください。ネットワークドライブや、開いたときに取りに行くクラウドのフォルダでは、読み終わるまで表示が止まります
+
+### 11.（任意）新しい版に自動で追従する
+
+`git clone` で入れているなら、`STATUSLINE_SELF_UPDATE` を `1` にすると、背景取得のたび（既定 5 分ごと）に `origin/main` を見て、
+新しい版があれば早送り（`git merge --ff-only`）で取り込みます。何台もの機械で使っていて、1 台ずつ `git pull` したくないときに使います。
+
+```json
+{
+  "env": {
+    "STATUSLINE_SELF_UPDATE": "1"
+  }
+}
+```
+
+`main` 以外のブランチにいる、手元に変更がある、枝分かれしている、`origin` の名前が `claude-statusline` でない、のどれかなら何もしません。
+新しい版は、取り込む前に一時フォルダで動かし、描画か背景取得が動かなければ見送ります（同じ版は、6 時間あけてもう一度試します）。
+最後の結果は `~/.claude/statusline-self-update.json` で見られます。
+コピーして置いたもの（Orca のラッパー `~/.claude/statusline-orca.sh` など）は更新されません。
+
+**`origin` に入った変更が、確認なしでそのまま動くようになります。** 自分で管理している repo（fork を含む）を `origin` にしているときだけ有効にしてください。
+
 ## 設定
 
 すべて環境変数です。`settings.json` の `env` に書けます。**未設定でも動作し、該当機能が出ないだけです**（fail-open）。
@@ -259,6 +310,8 @@ node -e 'console.log(require(require("os").homedir() + "/.claude/statusline-usag
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
 | `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png` / `gemini.png` / `openai.png`）を置くディレクトリ |
 | `STATUSLINE_LOGO_RESEND_SEC` | `60` | ロゴ画像を端末へ送り直す間隔（秒） |
+| `STATUSLINE_SELF_UPDATE` | 未設定 | `1` で、clone の `main` を背景取得のたびに `origin/main` まで早送りする（上の「新しい版に自動で追従する」） |
+| `STATUSLINE_SHARE_DIR` | 未設定 | 機械の間で同期しているフォルダ。Codex の枠・残額・ロゴを分け合う（上の「複数の機械で同じ表示にする」） |
 
 ## OpenRouter 連携
 
@@ -320,6 +373,8 @@ Claude Code は、起動するコマンドへ環境変数 `CLAUDE_CODE_SESSION_I
 | キーの期間上限残 = `limit_remaining` | `/key` |
 
 着色は**残額の絶対値**で決めます（$15 超=緑 / $15 以下=黄 / $10 以下=赤 / $5 以下=紫）。上限に対する割合ではなく「あと何ドル使えるか」で危険度が決まるためです。クレジットを買い足せば自動的に上限側へ切り替わります。同じキーを複数環境で使い回している場合、この値は**それらの合算**になります。
+
+取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます（RunPod と Anlas も同じ）。
 
 ## Codex の枠（5 行目）
 
