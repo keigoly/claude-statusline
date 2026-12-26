@@ -85,7 +85,7 @@ function writeCache(obj) {
 
 // ---- ほかの機械へ値を渡す（任意・2026-12-27）----
 // STATUSLINE_SHARE_DIR は、機械の間で同期しているフォルダ（Syncthing など）。未設定なら何もしない。
-// `usage/<機械>-<ユーザー>.json` に、この機械が自分で取った Codex の枠と残額を書く。借りる側と、Claude・Antigravity の
+// `usage/<機械>@<ユーザー>.json` に、この機械が自分で取った Codex の枠と残額を書く。借りる側と、Claude・Antigravity の
 // 枠を渡さない理由は statusline.cjs の withShared を参照。1 つのファイルに書くのは 1 つの機械だけなので、同期は衝突しない。
 // フォルダそのものは作らない（パスの書き間違いで、同期されない場所に書き続けないように）。
 const SHARE_DIR = process.env.STATUSLINE_SHARE_DIR || null;
@@ -99,11 +99,24 @@ function writeShare(cache) {
   try {
     const dir = path.join(SHARE_DIR, 'usage');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir);
-    const name = `${os.hostname()}-${os.userInfo().username}`.replace(/[^A-Za-z0-9._-]/g, '_');
+    // 記号と日本語の名前は符号化する。`_` などに置き換えると、違う機械やユーザーが同じファイル名になりうる。
+    const name = [os.hostname(), os.userInfo().username].map(encodeURIComponent).join('@');
     tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
     fs.writeFileSync(tmp, JSON.stringify(out));
     fs.renameSync(tmp, path.join(dir, `${name}.json`));
   } catch (_) { try { fs.unlinkSync(tmp); } catch (__) {} }
+}
+
+// statusline.cjs の liveSeenAt が残す、セッションごとの控えを片付ける（中身と使い道はそちらを参照）。
+// 7 日たてば週の枠も替わっていて、役目を終えている。
+function sweepSeen() {
+  const dir = path.join(os.tmpdir(), 'claude-statusline-live');
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      const p = path.join(dir, f);
+      try { if (Date.now() - fs.statSync(p).mtimeMs > 7 * 86400000) fs.unlinkSync(p); } catch (_) {}
+    }
+  } catch (_) {}
 }
 
 // API キーの解決。env が最優先。無ければ STATUSLINE_ENV_FILE が指す dotenv 形式
@@ -802,27 +815,66 @@ async function main() {
 // STATUSLINE_SELF_UPDATE=1 のときだけ、この clone の main を origin/main まで早送りする。何台もの機械で使っていると、
 // 1 台で直しても、ほかの機械は手で `git pull` するまで古い表示のまま残るため。
 // ただ早送りできるときにしか動かない。ほかのブランチにいる・手元に変更がある・枝分かれしている・通信できない・
-// 新しい版の構文が壊れている、のどれでも何もせず、次の取得のときにまた試す。
+// 新しい版が動かない、のどれでも何もせず、次の取得のときにまた試す。結果は SELF_STATUS に残す。
 // 値をキャッシュに書いてロックを放したあとに動かすので、時間がかかっても表示には響かない。
-const SELF_FILES = ['statusline.cjs', 'usage-fetch.cjs', 'logo-send.cjs'];
+const SELF_STATUS = path.join(os.homedir(), '.claude', 'statusline-self-update.json');
 function selfUpdate() {
   if (process.env.STATUSLINE_SELF_UPDATE !== '1') return;
+  const cwd = path.dirname(fs.realpathSync(__filename));
+  if (!fs.existsSync(path.join(cwd, '.git'))) return; // clone ではなく、ファイルだけを置いた場所
+  const env = Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' });
+  const run = (cmd, args, more) => execFileSync(cmd, args, {
+    cwd, env: Object.assign({}, env, more), encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+  const git = (...args) => run('git', args);
+  let status, tmp;
   try {
-    const cwd = path.dirname(fs.realpathSync(__filename));
-    if (!fs.existsSync(path.join(cwd, '.git'))) return; // clone ではなく、ファイルだけを置いた場所
-    const run = (cmd, args, input) => execFileSync(cmd, args, {
-      cwd, input, encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-      env: Object.assign({}, process.env, { GIT_TERMINAL_PROMPT: '0' }),
-    }).trim();
-    const git = (...args) => run('git', args);
-    if (git('symbolic-ref', '--short', 'HEAD') !== 'main') return;
-    if (git('status', '--porcelain', '--untracked-files=no')) return;
-    git('fetch', '--quiet', 'origin', 'main');
-    const next = git('rev-parse', 'FETCH_HEAD');
-    if (next === git('rev-parse', 'HEAD')) return;
-    for (const f of SELF_FILES) run(process.execPath, ['--check', '-'], git('show', `${next}:${f}`));
+    // git のフックの中などで始まったセッションでは、GIT_DIR などが別の repo を指している。残すとそちらを動かしてしまう。
+    for (const k of git('rev-parse', '--local-env-vars').split(/\s+/)) delete env[k];
+    const ready = () => {
+      if (git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('main にいない');
+      if (git('status', '--porcelain', '--untracked-files=no')) throw new Error('手元に変更がある');
+    };
+    ready();
+    git('fetch', '--quiet', 'origin', '+refs/heads/main:refs/remotes/origin/main');
+    const next = git('rev-parse', 'refs/remotes/origin/main');
+    if (next === git('rev-parse', 'HEAD')) { status = '最新'; return; }
+    git('merge-base', '--is-ancestor', 'HEAD', next);
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-statusline-new-'));
+    const index = { GIT_INDEX_FILE: path.join(tmp, 'index') }; // 本物の index に触れずに、新しい版を書き出す
+    run('git', ['read-tree', next], index);
+    run('git', ['checkout-index', '-a', `--prefix=${tmp}/new/`], index);
+    tryOut(path.join(tmp, 'new'), path.join(tmp, 'home'));
+    ready(); // 取得と試しの間に、ブランチを替えたり編集を始めたりしているかもしれない
     git('merge', '--quiet', '--ff-only', next);
-  } catch (_) {}
+    status = '更新した';
+  } catch (e) {
+    status = String(e && e.message).split('\n')[0];
+  } finally {
+    try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); } catch (_) {}
+    try { fs.writeFileSync(SELF_STATUS, JSON.stringify({ status, at: Math.floor(Date.now() / 1000) })); } catch (_) {}
+  }
 }
 
-main().catch(() => unlock()).then(selfUpdate);
+// 新しい版を取り込む前に、写しを 1 回動かしてみる。動かなければ例外にする。
+// 起動で落ちる版が入ると、どの機械でも表示が消え、直した版を取りに行くこのファイルも動かないので、自分では戻れないため。
+// 見るのは、描画が何か出すことと、描画が起動したフェッチャがキャッシュを書くことだけ（守る約束は DEVELOPMENT.md）。
+// 空の HOME で動かし、鍵もログインも渡さないので、通信はせず、本物のキャッシュにも触れない。
+function tryOut(dir, home) {
+  fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  const opts = {
+    cwd: home, input: '{}', encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
+      STATUSLINE_LOGOS: 'off', STATUSLINE_KEYCHAIN_SERVICE: 'none',
+      STATUSLINE_CLAUDE_BIN: '', STATUSLINE_AGY_BIN: '', STATUSLINE_CODEX_BIN: '',
+    },
+  };
+  for (const f of fs.readdirSync(dir)) if (f.endsWith('.cjs')) execFileSync(process.execPath, ['--check', path.join(dir, f)], opts);
+  if (!execFileSync(process.execPath, [path.join(dir, 'statusline.cjs')], opts).trim()) throw new Error('新しい版が何も描かない');
+  const cache = path.join(home, '.claude', path.basename(CACHE));
+  for (let i = 0; i < 100 && !fs.existsSync(cache); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  if (!fs.existsSync(cache)) throw new Error('新しい版がキャッシュを書かない');
+}
+
+main().catch(() => unlock()).then(sweepSeen).then(selfUpdate);

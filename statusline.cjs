@@ -7,7 +7,7 @@
  *   3) [ctx] コンテキスト使用量バー │ [model] モデル/工数(effort) [→ このセッションの外注先 · 配信事業者]
  *   4) [Claude] プラン種別 │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) │
  *        モデル別週間枠 [[stale] 経過時間]   ← Pro/Max/Ultra のみ
- *        5h・7d は stdin と背景取得の新しいほう。5h は 5 時間枠のあるプランだけ（検証済みの Ultra には無い）
+ *        5h・7d は stdin と背景取得の、あとから届いたほう。5h は 5 時間枠のあるプランだけ（検証済みの Ultra には無い）
  *        プラン種別とモデル別週間枠は背景取得。古い間は薄く落として経過時間を赤で添える
  *   5) [OpenAI] ChatGPT のプラン │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) [[stale] 経過時間]
  *        Codex の枠。Codex CLI の背景取得。Codex CLI が無い・一度も取れていなければ行ごと出ない
@@ -282,8 +282,11 @@ const LOGIN_WARN_SEC = Number(process.env.STATUSLINE_LOGIN_WARN_SEC) || 432000;
 
 // 最後に Anthropic の取得が成功してからの経過秒。旧形式キャッシュ（anthropic 無し）は
 // fetchedAt が成功時のみ更新される値なのでそのまま使える。判定材料が無ければ null。
+function anthropicAt(cache) {
+  return (cache && cache.anthropic && cache.anthropic.lastSuccessAt) || (cache && cache.fetchedAt) || null;
+}
 function anthropicAge(cache) {
-  const t = (cache && cache.anthropic && cache.anthropic.lastSuccessAt) || (cache && cache.fetchedAt);
+  const t = anthropicAt(cache);
   return t ? Math.max(0, Math.floor(Date.now() / 1000) - t) : null;
 }
 
@@ -473,16 +476,27 @@ function readUsageCache() {
 //
 // Codex の枠と残額は、どの機械で見ても同じ値（アカウントに付く値）なのに、取れるのは Codex CLI にログインした機械と
 // API キーを置いた機械だけだった。ログインや鍵を機械ごとに配る代わりに、取れた機械の値を借りる。
-// STATUSLINE_SHARE_DIR のフォルダに、各機械のフェッチャが `usage/<機械>-<ユーザー>.json` を書いている
+// STATUSLINE_SHARE_DIR のフォルダに、各機械のフェッチャが `usage/<機械>@<ユーザー>.json` を書いている
 // （usage-fetch.cjs の writeShare）。
 //   - 自分で取った新しい値があれば、それを使う。無いか古いものだけ、いちばん新しい値を借りる
 //   - 借りた値は描くときに重ねるだけで、自分のキャッシュには書かない（書くと又貸しになり、古い値が新しく見える）
 //   - Claude と Antigravity の枠は借りない。機械ごとにログインが違うことがあり、他人の枠を出しかねない
-const SHARE_KEYS = ['codex', 'openrouter', 'runpod', 'novelai'];
-const takenAt = (b) => Number(b && (b.lastSuccessAt || b.fetchedAt)) || 0;
+// 項目と、借りてよい形か。版の違う機械や壊れたファイルの値で、まともな値を押しのけないようにする。
+const SHARE_KEYS = {
+  codex: (b) => (b.plan == null || typeof b.plan === 'string') && Array.isArray(b.windows) && b.windows.every((w) => w
+    && typeof w.minutes === 'number' && typeof w.used === 'number' && (w.resetsAt == null || typeof w.resetsAt === 'number')),
+  openrouter: (b) => typeof b.remaining === 'number',
+  runpod: (b) => typeof b.balance === 'number',
+  novelai: (b) => typeof b.anlas === 'number',
+};
+// 取った時刻（epoch 秒）。時刻が無い・数でない・先の時刻（時計の進んだ機械）なら 0 = いちばん古い扱い。
+function takenAt(b) {
+  const t = b && (b.lastSuccessAt || b.fetchedAt);
+  return typeof t === 'number' && t <= Date.now() / 1000 + 300 ? t : 0;
+}
 const isOld = (b) => Math.floor(Date.now() / 1000) - takenAt(b) >= STALE_SEC;
 function withShared(cache) {
-  const want = SHARE_DIR ? SHARE_KEYS.filter((k) => isOld(cache && cache[k])) : [];
+  const want = SHARE_DIR ? Object.keys(SHARE_KEYS).filter((k) => isOld(cache && cache[k])) : [];
   if (!want.length) return cache;
   const dir = path.join(SHARE_DIR, 'usage');
   let names;
@@ -492,22 +506,20 @@ function withShared(cache) {
     if (n.startsWith('.') || !n.endsWith('.json')) continue; // 同期や書き込みの途中のファイルは読まない
     let j;
     try { j = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch (_) { continue; }
-    for (const k of want) if (j && takenAt(j[k]) > takenAt(out[k])) out[k] = j[k];
+    for (const k of want) if (j && j[k] && SHARE_KEYS[k](j[k]) && takenAt(j[k]) > takenAt(out[k])) out[k] = j[k];
   }
   return out;
 }
 
 // ---- 5h / 7d の出どころ（2026-12-27）----
 //
-// 値は 2 か所にある。stdin（そのセッションの直近の応答に付いてきた値）と、背景フェッチャのキャッシュ
-// （session / weekly_all）。stdin だけを見ていると、次の 2 つで今の値にならない。
-//   - 最初の応答が返るまで stdin に載らない。開いただけのセッションでは 7d が欠ける
+// 値は 2 か所にある。stdin（そのセッションに届いた最後の応答の値）と、背景フェッチャのキャッシュ（session / weekly_all）。
+// stdin だけを見ていると、次の 2 つで今の値にならない。
+//   - 応答が届くまで載らないことがある。開いただけのセッションでは 7d が欠ける
 //   - 待機中は最後の応答の値のまま。ほかのセッションや機械で使った分が出ない
-// どちらの値にも「いつの値か」は付いていないので、新しいほうを次の順で決める。②③は Orca と同じ決め方。
-//   ① キャッシュの取得が、このセッションの最後の動き（会話の記録の更新時刻）より後 → キャッシュ。
-//      枠の途中で使用率が下がったとき（プラン変更など）は、②だけだと前の大きい値が残り続ける
-//   ② 同じ枠（リセット時刻の差が 1 分以内）→ 大きいほう。枠の中では増える一方なので、大きいほうが新しい
-//   ③ 違う枠 → リセットの遅いほう。早いほうは前の枠
+// そこで、両方あるときは**あとから届いたほう**を出す。次の決め方では外れる（実測は DEVELOPMENT.md）。
+//   - 同じ枠なら大きいほう … 枠の途中で下がることがあり、前の大きい値が残り続ける
+//   - 会話の記録の更新時刻で比べる … 発言以外の行があとから足され、何日も前に止まったセッションでも新しく見える
 // キャッシュは既定のログインで取る。CLAUDE_CONFIG_DIR を変えたセッションは別のアカウントのことがあり、
 // 混ぜると他人の枠が出るので、そのときは従来どおり stdin だけを使う。
 function pickWindow(live, cached, cacheIsNewer) {
@@ -516,16 +528,21 @@ function pickWindow(live, cached, cacheIsNewer) {
   const b = cached && typeof cached.percent === 'number' && !process.env.CLAUDE_CONFIG_DIR
     ? { used: cached.percent, resetsAt: cached.resets_at || null, cached: true } : null;
   if (!a || !b) return a || b;
-  if (cacheIsNewer) return b;
-  const d = (b.resetsAt || 0) - (a.resetsAt || 0);
-  if (Math.abs(d) <= 60) return b.used > a.used ? b : a;
-  return d > 0 ? b : a;
+  return cacheIsNewer ? b : a;
 }
 
-// キャッシュの取得が、セッションの最後の動きより後か。どちらかの時刻が分からなければ false（②③で決める）。
-function cacheNewerThan(transcript, cacheAgeSec) {
-  if (!transcript || cacheAgeSec == null) return false;
-  try { return Date.now() - cacheAgeSec * 1000 > fs.statSync(transcript).mtimeMs; } catch (_) { return false; }
+// stdin の枠が届いた時刻（ms）。本体は値に時刻を付けないので、セッションごとに前の描画と比べ、変わったときを届いた時刻とする。
+// total_api_duration_ms は応答のたびに増えるので（サブエージェントの応答も含む）、使用率が同じままでも届いたと分かる。
+// 控えは一時ディレクトリの小さなファイルで、値が変わったときだけ書く（中身 = 値、mtime = 届いた時刻）。
+// 控えられないときは「いま届いた」とみなす = 従来どおり stdin を優先する。
+function liveSeenAt(data) {
+  const rl = data.rate_limits;
+  if (!rl || !data.session_id) return Date.now();
+  const seen = JSON.stringify([rl.five_hour, rl.seven_day, data.cost && data.cost.total_api_duration_ms]);
+  const f = path.join(os.tmpdir(), 'claude-statusline-live', String(data.session_id).replace(/[^A-Za-z0-9_-]/g, '_'));
+  try { if (fs.readFileSync(f, 'utf8') === seen) return fs.statSync(f).mtimeMs; } catch (_) {}
+  try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, seen); } catch (_) {}
+  return Date.now();
 }
 
 // 枠 1 つの表示。リセット時刻を過ぎた枠は 0 として扱う（5・6 行目と同じ。次の取得で新しい枠の値に変わる）。
@@ -923,15 +940,19 @@ function render(data) {
   lines.push(seg3.join(SEP));
 
   // 4) プラン種別 & レート制限（Max │ 5h │ 7d │ Fable…）
-  //    5h/7d は stdin(rate_limits) とキャッシュの新しいほう（pickWindow）。プラン種別と Fable 等モデル別枠は
+  //    5h/7d は stdin(rate_limits) とキャッシュの、あとから届いたほう（pickWindow）。プラン種別と Fable 等モデル別枠は
   //    背景キャッシュ由来。
   const usage = withShared(readUsageCache());
   const seg4 = [];
+  const age = anthropicAge(usage);
+  const newer = age != null && anthropicAt(usage) * 1000 > liveSeenAt(data);
+  const w5 = pickWindow(rl.five_hour, usage && usage.session, newer);
+  const w7 = pickWindow(rl.seven_day, usage && usage.weekly_all, newer);
   // stdin 由来の 5h/7d はそのまま出す。プラン種別・Fable 等と、キャッシュから採った 5h/7d が古くなりうる。
   // 古さを言うのは「取得由来の値を実際に出しているとき」だけ。何も出していない行に
   // 経過時間だけ置いても読み手には何が古いのか分からない。
-  const age = anthropicAge(usage);
-  const hasFetched = !!(usage && (usage.tier || (Array.isArray(usage.scoped) && usage.scoped.length)));
+  const hasFetched = !!(usage && (usage.tier || (Array.isArray(usage.scoped) && usage.scoped.length)))
+    || [w5, w7].some((w) => w && w.cached);
   const stale = hasFetched && age != null && age >= STALE_SEC;
   // キャッシュ未生成時は ~/.claude.json 由来の暫定値になる。あれは Claude Code が写した値で
   // プラン変更に追従しないため、金（確定色）では出さない。初回の取得が済めば金に変わる。
@@ -940,11 +961,7 @@ function render(data) {
   if (plan) seg4.push((stale || planUnverified) ? `${C.dim}${plan}${C.reset}` : `${C.gold}${plan}${C.reset}`);
   // 5h は、stdin かキャッシュに 5 時間枠があるときだけ出る。どちらも API が枠を報告している間だけ載り、
   // 2026-10-30 以降、検証済みの Ultra には 5 時間枠そのものが無い（キャッシュの session も null）。
-  const newer = cacheNewerThan(data.transcript_path, age);
-  const fh = renderWindow('5h', pickWindow(rl.five_hour, usage && usage.session, newer), fmtTime, stale);
-  const wk = renderWindow('7d', pickWindow(rl.seven_day, usage && usage.weekly_all, newer), fmtDateTime, stale);
-  if (fh) seg4.push(fh);
-  if (wk) seg4.push(wk);
+  for (const s of [renderWindow('5h', w5, fmtTime, stale), renderWindow('7d', w7, fmtDateTime, stale)]) if (s) seg4.push(s);
   // 週間モデル別制限（Fable 等）: 背景キャッシュから。リセットは 7d と同一のため省略。
   if (usage && Array.isArray(usage.scoped)) {
     for (const b of usage.scoped) { const s = renderScoped(b, stale); if (s) seg4.push(s); }
