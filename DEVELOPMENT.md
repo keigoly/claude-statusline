@@ -26,7 +26,7 @@ statusline はアクティブ時に毎秒数回実行される。1 回の描画�
 
 多重起動はロックファイル（90 秒）で防ぐ。取得に失敗しても既存キャッシュは壊さない。
 
-本体が書くのは、このロックと、一時ディレクトリの小さな控え 2 つ（ロゴを送った時刻・5h / 7d が届いた時刻）だけ。
+本体が書くのは、このロックと、小さな控え 2 つ（ロゴを送った時刻 = 一時ディレクトリ、5h / 7d が届いた時刻 = `~/.claude/statusline-live/`）だけ。
 
 ## 調査で分かった Claude Code 側の仕様
 
@@ -302,13 +302,24 @@ env -u CLAUDE_CODE_OAUTH_TOKEN -u CLAUDE_CONFIG_DIR claude --setting-sources pro
 
 | 値 | 届いた時刻 |
 | --- | --- |
-| キャッシュ | 最後に成功した取得の時刻（`anthropic.lastSuccessAt`） |
-| stdin | 前の描画から値が変わった時刻。`liveSeenAt()` が `<一時ディレクトリ>/claude-statusline-live/<session_id>` に控える（中身 = 値、更新時刻 = 届いた時刻） |
+| キャッシュ | 使用量を聞く直前の時刻（`anthropic.lastSuccessAt`）。取得の始めの時刻だと、Antigravity などを待つ間に届いた stdin に、あとから取れた値が負ける |
+| stdin | 前の描画から値が変わった時刻。`liveSeenAt()` が `~/.claude/statusline-live/<session_id>-<本体の pid>` に控える（中身 = 値、更新時刻 = 届いた時刻） |
 
 本体は値に時刻を付けない。`cost.total_api_duration_ms` は応答のたびに増えるので（サブエージェントの応答でも増える。2.1.358 で実測）、
 控えに一緒に入れ、使用率が変わらない応答でも届いたと分かるようにした。書くのは値が変わったときだけで、7 日たった控えは
 フェッチャの `sweepSeen()` が消す。控えの無いセッションは、いま届いたとみなす。開いたままのセッションの古い値が出ても、
 次の取得（既定 5 分）で入れ替わる。
+
+控えの名前に本体の pid（`CLAUDE_PID`）を入れるのは、同じ会話を 2 つの画面で開いたときのため。片方だけに応答が届くと、2 つの値が
+交互に来て、どちらもいつまでも「いま届いた」になる。一時ディレクトリに置かないのは、`/tmp` を共用する Linux では、先に作った
+ユーザーしか書けないため。
+
+届いた時刻より先に見るものが 2 つある。
+
+- **片方だけリセット時刻を過ぎていれば、過ぎていないほうを採る。** 過ぎたほうは前の枠の値。控えの無いセッションの stdin に
+  前の枠が残っていると、次の取得まで `7d 0%` と出てしまう
+- **取得のほうが新しく、キャッシュの `session` が `null` なら、5h を出さない。** 5 時間枠の無いプランへ変えても、待機中の stdin には
+  前の枠が残る。週の枠はどのプランにもあり、`null` は「読めなかった」なので、7d にはこの規則を使わない
 
 次の 2 つは、実際のセッションで外れたので使わない。
 
@@ -402,7 +413,10 @@ Codex の枠と残額は、どの機械で見ても同じ値なのに、取れ�
   いつも新しいほうを採ると、機械ごとに違う API キーを使っているときに 2 つの値の間で揺れる。自分で取れない機械が
   違うアカウントやキーの値を借りる場合の揺れは防げないので、同じものを使っている前提とする
 - **借りるのは、形の合う値だけ**（`SHARE_KEYS`）。取得時刻が数でない値と、5 分より先の時刻の値は、いちばん古いものとして扱う。
-  版の違う機械や壊れたファイルのせいで、ほかの行まで消えたり、まともな値が押しのけられたりしないため
+  版の違う機械や壊れたファイルのせいで、ほかの行まで消えたり、まともな値が押しのけられたりしないため。
+  Codex CLI を外した機械の値（`not_installed`）と、枠が 1 つも無い値も借りない。借りた側の行まで消える
+- **共有フォルダは、手元に実体のある場所に限る。** 描画はファイルをその場で読むので、ネットワークドライブや、開いたときに
+  取りに行くクラウドのフォルダだと、読み終わるまで描画が止まる
 - **借りた値を自分のキャッシュに書かない。** 書くと次の取得でそのまま共有へ戻り、又貸しになる
 - 1 つのファイルに書くのは 1 つの機械の 1 ユーザーだけなので、同期の衝突が起きない。名前は `encodeURIComponent` で符号化する
   （記号や日本語を `_` に置き換えると、違う機械やユーザーが同じファイル名になる）。名前が変わった機械の前のファイルは残るが、古い値は使われない
@@ -418,9 +432,14 @@ Codex の枠と残額は、どの機械で見ても同じ値なのに、取れ�
 - **既定は無効。** 有効にすると `origin` に入ったものが確認なしで動くので、使う人が選ぶ
 - `main` にいて、追跡しているファイルに変更が無いときだけ動く。作業中のツリーや worktree には触らない。
   取得と試し運転には数秒かかるので、取り込む直前にもう一度確かめる
+- 取り込みには `--no-overwrite-ignore` を付ける。付けないと git は、無視対象のファイル（`CLAUDE.local.md` など）を、
+  上流が追跡し始めた同名のファイルで黙って上書きする
 - **取り込む前に、新しい版の写しを 1 回動かす**（`tryOut()`）。起動で落ちる版が入ると、どの機械でも表示が消え、直した版を取りに行く
   フェッチャも動かないので、自分では戻れない。一時フォルダに書き出し、空の HOME で動かすので、本物の index・キャッシュ・ログインに触れず、通信もしない
-- `.git` が同じフォルダに無ければ動かない。ファイルだけを dotfiles の repo などに置いている人の repo を動かさないため
+- **試して動かなかった版は、6 時間は試さない**（`SELF_RETRY_SEC`）。終わらないフェッチャの入った版を取得のたびに試すと、止める手段の無い
+  プロセスが 5 分に 1 つずつ増える（再現済み）。二度と試さないことにすると、機械が重かっただけのときも、その版に進めなくなる
+- `.git` が同じフォルダに無いか、`origin` の名前が `claude-statusline` でなければ動かない。ファイルだけを dotfiles の repo などに
+  置いている人の repo を動かさないため
 - git の環境変数のうち、repo の場所を指すもの（`git rev-parse --local-env-vars`）を外してから使う。git のフックの中などで始まった
   セッションには `GIT_DIR` が残っていて、そのままだと別の repo の `main` を動かした（再現済み）
 - 結果は `~/.claude/statusline-self-update.json` に残す。失敗しても次の取得のときにまた試す。表示がそろわない機械は、まずこれを見る
@@ -431,7 +450,7 @@ Codex の枠と残額は、どの機械で見ても同じ値なのに、取れ�
 （ほかのファイルの名前や数は変えてよい）。
 
 1. リポジトリの直下に `statusline.cjs` がある
-2. stdin に `{}` を渡すと、何か描いて終了コード 0 で終わる
+2. stdin の `model.display_name` をそのまま描いて、終了コード 0 で終わる（描画は例外を握りつぶして、フォルダ名だけの行を出す。何か出たことだけでは、動いたと分からない）
 3. キャッシュが無ければ描画がフェッチャを起動し、`~/.claude/statusline-usage-cache.json` ができる
 
 `selfUpdate()` 自体の故障は、試し運転では見つからない。壊れた版が入ると、表示は動いたまま、そこから先の版へ進まなくなる。
@@ -811,22 +830,25 @@ rm -rf "$H" "$F"
 ⑱profile の失敗（キー無しのまま・`tier` は前回値・次の実行で取り直す）⑲制御文字が落ちる
 ⑳キャッシュ無し（`~/.claude.json` の `planDisplayName` を薄く出す）。どの場合も `tier` は識別子のまま変わらないこと。
 
-5h / 7d の選び方は、一時的な HOME と `TMPDIR` で通す（控えの時刻は `touch` で変える）。
+5h / 7d の選び方は、一時的な HOME で通す（控えの時刻は `touch` で変える）。
 
 ```sh
 H=$(mktemp -d); mkdir -p $H/.claude; now=$(date +%s); at=$((now+86400))
 echo "{\"planName\":\"Ultra\",\"weekly_all\":{\"percent\":24,\"resets_at\":$at},\"anthropic\":{\"lastSuccessAt\":$((now-60)),\"status\":\"ok\"}}" > $H/.claude/statusline-usage-cache.json
 r() { echo "{\"session_id\":\"t\",\"cost\":{\"total_api_duration_ms\":$2},\"rate_limits\":{\"seven_day\":{\"used_percentage\":$1,\"resets_at\":$at}}}" \
-  | env HOME=$H TMPDIR=$H node statusline.cjs | sed 's/\x1b\[[0-9;]*m//g' | tail -1; }
+  | env HOME=$H node statusline.cjs | sed 's/\x1b\[[0-9;]*m//g' | tail -1; }
 r 34 1                                                          # 34%（いま届いた）
-touch -t 202601010000 $H/claude-statusline-live/t; r 34 1       # 24%（届いたのは取得より前）
+touch -t 202601010000 $H/.claude/statusline-live/*; r 34 1      # 24%（届いたのは取得より前）
 r 34 2                                                          # 34%（使用率は同じでも、新しい応答が届いた）
 ```
 
 必ず通すパターン: ㉘`rate_limits` 無し（キャッシュ）㉙控えが取得より古い（キャッシュ。値が下がっていても）㉚控えが取得より新しい
 （stdin。値が下がっていても）㉛控えは古いが API の時間が増えた（stdin）㉜控えが無い・壊れている・書けない・`session_id` が無い（stdin）
 ㉝キャッシュが古い（薄く落ち、経過時間が付く。プラン種別が取れていなくても）㉞`CLAUDE_CONFIG_DIR` あり（変更前と同じ表示）
-㉟リセット時刻を過ぎた枠（0%・時刻なし）・`session` が `null`（5h は出ない）・壊れた値（落ちない）。
+㉟リセット時刻を過ぎた枠（0%・時刻なし）・`session` が `null`（5h は出ない）・壊れた値（落ちない）
+㊱片方だけリセット時刻を過ぎている（過ぎていないほう。控えが無くても）㊲控えが取得より古く、`session` / `weekly_all` が `null`
+（5h は消え、7d は stdin の値が残る）㊳同じ `session_id` を 2 つの `CLAUDE_PID` で交互に描く（取得のあとは、どちらもキャッシュの値）
+㊴取得が長引く（`STATUSLINE_AGY_BIN` に 4 秒待つスクリプトを置き、その間に stdin を届ける。取得のあとは、取れた値）。
 
 主ツリーの運用違反表示は、一時リポジトリで次を通す (色は `sed 's/\x1b\[[0-9;]*m//g'` で除去して構造を見る):
 
@@ -892,25 +914,28 @@ echo '{broken' > $H/share/usage/c.json; r; rm -rf $H/share; r   # ④ 壊れた�
 フォルダが無い・書けない（落ちずにキャッシュだけ書く）、未設定（何も書かない）、借りた値が自分のファイルに入らない、
 記号や日本語の名前（違う機械が同じファイル名にならない）。読む側は、共有ファイルの項目を 1 つずつ別の型
 （`null`・文字列・空の配列・`{"toString":0}` など）に変えて、自分の行が 1 行も減らず、`NaN` や `[object Object]` が出ないことを見る。
+取得時刻が新しいものと 30 分より古いものの両方で通す（古いときだけ通る処理がある）。
 
 ### 自分の更新（一時の origin と clone で）
 
 ```sh
-S=$(mktemp -d); mkdir -p $S/h/.claude; git init -q -b main $S/o; cp *.cjs $S/o/
-c() { git -C $S/o add -A; git -C $S/o -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
-c 1; git clone -q $S/o $S/c; echo '// 2' >> $S/o/statusline.cjs; c 2
+S=$(mktemp -d); O=$S/claude-statusline; mkdir -p $S/h/.claude; git init -q -b main $O; cp *.cjs $O/
+c() { git -C $O add -A; git -C $O -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
+c 1; git clone -q $O $S/c; echo '// 2' >> $O/statusline.cjs; c 2
 u() { env HOME=$S/h STATUSLINE_KEYCHAIN_SERVICE=none STATUSLINE_CLAUDE_BIN= STATUSLINE_AGY_BIN= STATUSLINE_CODEX_BIN= "$@" node $S/c/usage-fetch.cjs
       git -C $S/c log --oneline -1; }
 u                                   # ① 未設定 → 1 のまま
 echo '//' >> $S/c/logo-send.cjs; u STATUSLINE_SELF_UPDATE=1; git -C $S/c checkout -q .   # ② 手元に変更 → 1 のまま
 u STATUSLINE_SELF_UPDATE=1          # ③ 2 になる
-cp $S/o/usage-fetch.cjs $S/keep; echo 'throw 1' > $S/o/usage-fetch.cjs; c 3; u STATUSLINE_SELF_UPDATE=1   # ④ フェッチャが起動で落ちる版 → 2 のまま（10 秒待つ）
-cat $S/h/.claude/statusline-self-update.json; echo; cp $S/keep $S/o/usage-fetch.cjs; c 4; u STATUSLINE_SELF_UPDATE=1   # ⑤ 理由が残る ⑥ 直した版 → 4
+cp $O/usage-fetch.cjs $S/keep; echo 'throw 1' > $O/usage-fetch.cjs; c 3; u STATUSLINE_SELF_UPDATE=1   # ④ フェッチャが起動で落ちる版 → 2 のまま（10 秒待つ）
+cat $S/h/.claude/statusline-self-update.json; echo; cp $S/keep $O/usage-fetch.cjs; c 4; u STATUSLINE_SELF_UPDATE=1   # ⑤ 理由が残る ⑥ 直した版 → 4
 ```
 
-ほかに通すパターン: ほかのブランチ・detached・枝分かれ・通信できない・構文が壊れた版・何も描かない版（どれも動かない）、
-取得の間に別のブランチへ移る・編集を始める（動かない）、管理外のファイルがある・ファイル名が変わった版（動く）、
-`GIT_DIR` が別の repo を指す（clone だけが動く）、別の repo の中にファイルだけを置いた場合（その repo は動かない）。
+ほかに通すパターン: ほかのブランチ・detached・枝分かれ・通信できない・構文が壊れた版・何も描かない版・`render()` の中で例外になる版・
+自己更新が有効なときだけ落ちる版（どれも動かない）、取得の間に別のブランチへ移る・編集を始める（動かない）、
+管理外のファイルがある・ファイル名が変わった版（動く）、上流が無視対象のファイルを追跡し始めた（動かず、手元の中身も残る）、
+`GIT_DIR` が別の repo を指す（clone だけが動く）、別の repo の中や直下にファイルだけを置いた場合（その repo は動かない）、
+終わらないフェッチャの版を続けて 3 回（残るプロセスは 1 つ。終わったら止める）。
 終わったあと、`git status` が変わらず、一時フォルダが残っていないことも見る。
 
 ### 5〜7 行目とロゴ

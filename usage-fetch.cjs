@@ -110,7 +110,7 @@ function writeShare(cache) {
 // statusline.cjs の liveSeenAt が残す、セッションごとの控えを片付ける（中身と使い道はそちらを参照）。
 // 7 日たてば週の枠も替わっていて、役目を終えている。
 function sweepSeen() {
-  const dir = path.join(os.tmpdir(), 'claude-statusline-live');
+  const dir = path.join(os.homedir(), '.claude', 'statusline-live');
   try {
     for (const f of fs.readdirSync(dir)) {
       const p = path.join(dir, f);
@@ -713,7 +713,9 @@ async function main() {
     if (tokenExpired(oauth, nowSec)) { halt('token_expired', null, sched.failures || 0); return; }
   }
 
-  // ③ 使用量
+  // ③ 使用量。取得した時刻は、聞く直前のものを残す。始めからここまでに、Antigravity などの取得で数十秒かかることがあり、
+  //    statusline は、この時刻と stdin の値が届いた時刻を比べて新しいほうを出すため（2026-12-27）。
+  const askedAt = Math.floor(Date.now() / 1000);
   const usage = await anthropicGet('/api/oauth/usage', oauth.accessToken, nowSec);
   if (!usage.ok) {
     const failures = (sched.failures || 0) + 1;
@@ -754,7 +756,7 @@ async function main() {
 
   // limits[] を正規化。将来モデル枠が増えても scoped に自動追加される。
   const out = Object.assign(base, {
-    fetchedAt: nowSec,
+    fetchedAt: askedAt,
     tier,
     tierSource,
     tierFetchedAt,
@@ -766,7 +768,7 @@ async function main() {
     weekly_all: null,
     scoped: [],
     overage: null,
-    anthropic: { lastSuccessAt: nowSec, lastAttemptAt: nowSec, status: 'ok', cooldownUntil: null, failures: 0, refresh, loginExpiresAt },
+    anthropic: { lastSuccessAt: askedAt, lastAttemptAt: askedAt, status: 'ok', cooldownUntil: null, failures: 0, refresh, loginExpiresAt },
   });
   const limits = Array.isArray(data.limits) ? data.limits : [];
   let parsed = 0;
@@ -818,6 +820,9 @@ async function main() {
 // 新しい版が動かない、のどれでも何もせず、次の取得のときにまた試す。結果は SELF_STATUS に残す。
 // 値をキャッシュに書いてロックを放したあとに動かすので、時間がかかっても表示には響かない。
 const SELF_STATUS = path.join(os.homedir(), '.claude', 'statusline-self-update.json');
+// 試して動かなかった版を、もう一度試すまでの時間（秒）。取得のたびに試すと、止まらない版のプロセスが溜まっていく。
+// 二度と試さないことにすると、機械が重かっただけのときも、その版に進めなくなる。
+const SELF_RETRY_SEC = 6 * 3600;
 function selfUpdate() {
   if (process.env.STATUSLINE_SELF_UPDATE !== '1') return;
   const cwd = path.dirname(fs.realpathSync(__filename));
@@ -827,10 +832,13 @@ function selfUpdate() {
     cwd, env: Object.assign({}, env, more), encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
   }).trim();
   const git = (...args) => run('git', args);
-  let status, tmp;
+  const now = Math.floor(Date.now() / 1000);
+  let status, rejected, tmp;
   try {
     // git のフックの中などで始まったセッションでは、GIT_DIR などが別の repo を指している。残すとそちらを動かしてしまう。
     for (const k of git('rev-parse', '--local-env-vars').split(/\s+/)) delete env[k];
+    // dotfiles などの repo の直下にファイルを置いた場合も、.git は同じフォルダにある。その repo は動かさない。
+    if (!/[/\\:]claude-statusline(\.git)?\/?$/.test(git('config', 'remote.origin.url'))) throw new Error('origin が claude-statusline ではない');
     const ready = () => {
       if (git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('main にいない');
       if (git('status', '--porcelain', '--untracked-files=no')) throw new Error('手元に変更がある');
@@ -840,38 +848,48 @@ function selfUpdate() {
     const next = git('rev-parse', 'refs/remotes/origin/main');
     if (next === git('rev-parse', 'HEAD')) { status = '最新'; return; }
     git('merge-base', '--is-ancestor', 'HEAD', next);
+    let last = {};
+    try { last = JSON.parse(fs.readFileSync(SELF_STATUS, 'utf8')); } catch (_) {}
+    if (last.rejected === next && now - last.at < SELF_RETRY_SEC) return; // 記録は前のまま残す
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-statusline-new-'));
     const index = { GIT_INDEX_FILE: path.join(tmp, 'index') }; // 本物の index に触れずに、新しい版を書き出す
     run('git', ['read-tree', next], index);
     run('git', ['checkout-index', '-a', `--prefix=${tmp}/new/`], index);
+    rejected = next;
     tryOut(path.join(tmp, 'new'), path.join(tmp, 'home'));
+    rejected = undefined;
     ready(); // 取得と試しの間に、ブランチを替えたり編集を始めたりしているかもしれない
-    git('merge', '--quiet', '--ff-only', next);
+    // --no-overwrite-ignore: 無視対象のファイル（CLAUDE.local.md など）を上流が追跡し始めたとき、git は既定では黙って上書きする
+    git('merge', '--quiet', '--ff-only', '--no-overwrite-ignore', next);
     status = '更新した';
   } catch (e) {
     status = String(e && e.message).split('\n')[0];
   } finally {
     try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); } catch (_) {}
-    try { fs.writeFileSync(SELF_STATUS, JSON.stringify({ status, at: Math.floor(Date.now() / 1000) })); } catch (_) {}
+    try { if (status) fs.writeFileSync(SELF_STATUS, JSON.stringify({ status, at: now, rejected })); } catch (_) {}
   }
 }
 
 // 新しい版を取り込む前に、写しを 1 回動かしてみる。動かなければ例外にする。
 // 起動で落ちる版が入ると、どの機械でも表示が消え、直した版を取りに行くこのファイルも動かないので、自分では戻れないため。
-// 見るのは、描画が何か出すことと、描画が起動したフェッチャがキャッシュを書くことだけ（守る約束は DEVELOPMENT.md）。
+// 見るのは、渡したモデル名を描くことと、描画が起動したフェッチャがキャッシュを書くことだけ（守る約束は DEVELOPMENT.md）。
+// 「何か出る」だけでは足りない。描画は例外を握りつぶして、フォルダ名だけの行を出すため。
 // 空の HOME で動かし、鍵もログインも渡さないので、通信はせず、本物のキャッシュにも触れない。
 function tryOut(dir, home) {
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+  const input = JSON.stringify({ session_id: 'tryout', model: { display_name: 'tryout' }, context_window: { used_percentage: 1 },
+    rate_limits: { seven_day: { used_percentage: 1, resets_at: 1 } } });
   const opts = {
-    cwd: home, input: '{}', encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    cwd: home, input, encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
     env: {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
-      STATUSLINE_LOGOS: 'off', STATUSLINE_KEYCHAIN_SERVICE: 'none',
+      STATUSLINE_LOGOS: 'off', STATUSLINE_KEYCHAIN_SERVICE: 'none', STATUSLINE_SELF_UPDATE: '1',
       STATUSLINE_CLAUDE_BIN: '', STATUSLINE_AGY_BIN: '', STATUSLINE_CODEX_BIN: '',
     },
   };
   for (const f of fs.readdirSync(dir)) if (f.endsWith('.cjs')) execFileSync(process.execPath, ['--check', path.join(dir, f)], opts);
-  if (!execFileSync(process.execPath, [path.join(dir, 'statusline.cjs')], opts).trim()) throw new Error('新しい版が何も描かない');
+  const out = execFileSync(process.execPath, [path.join(dir, 'statusline.cjs')], opts);
+  if (!out.replace(/\x1b\[[0-9;]*m/g, '').includes('tryout')) throw new Error('新しい版が描けない');
   const cache = path.join(home, '.claude', path.basename(CACHE));
   for (let i = 0; i < 100 && !fs.existsSync(cache); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   if (!fs.existsSync(cache)) throw new Error('新しい版がキャッシュを書かない');

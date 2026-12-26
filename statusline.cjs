@@ -433,6 +433,7 @@ function fmtDateTime(epoch) {
 //   変更後、リフレッシュしても max_5x のまま／再ログインで初めて max_20x になる。~/.claude.json も同じ）。
 // モデル別週間制限 … 同じフェッチャが GET /api/oauth/usage の結果を書いたキャッシュから読む。
 const USAGE_CACHE = path.join(os.homedir(), '.claude', 'statusline-usage-cache.json');
+const SEEN_DIR = path.join(os.homedir(), '.claude', 'statusline-live'); // liveSeenAt() の控え。片付けは usage-fetch.cjs
 
 // "default_claude_max_20x" → "Ultra" / "default_claude_max_5x" → "Max" 等。
 // 2026-10-30 に Max 5x は Max、Max 20x は Ultra へ改称された。識別子のほうは改称後も
@@ -482,17 +483,20 @@ function readUsageCache() {
 //   - 借りた値は描くときに重ねるだけで、自分のキャッシュには書かない（書くと又貸しになり、古い値が新しく見える）
 //   - Claude と Antigravity の枠は借りない。機械ごとにログインが違うことがあり、他人の枠を出しかねない
 // 項目と、借りてよい形か。版の違う機械や壊れたファイルの値で、まともな値を押しのけないようにする。
+// Codex CLI を外した機械の値（not_installed）も借りない。
+const isNum = Number.isFinite; // 数でないもの（文字列など）も false
+const isText = (v) => v == null || typeof v === 'string';
 const SHARE_KEYS = {
-  codex: (b) => (b.plan == null || typeof b.plan === 'string') && Array.isArray(b.windows) && b.windows.every((w) => w
-    && typeof w.minutes === 'number' && typeof w.used === 'number' && (w.resetsAt == null || typeof w.resetsAt === 'number')),
-  openrouter: (b) => typeof b.remaining === 'number',
-  runpod: (b) => typeof b.balance === 'number',
-  novelai: (b) => typeof b.anlas === 'number',
+  codex: (b) => isText(b.plan) && isText(b.status) && b.status !== 'not_installed' && Array.isArray(b.windows) && b.windows.length > 0
+    && b.windows.every((w) => w && isNum(w.minutes) && isNum(w.used) && (w.resetsAt == null || isNum(w.resetsAt))),
+  openrouter: (b) => isNum(b.remaining),
+  runpod: (b) => isNum(b.balance),
+  novelai: (b) => isNum(b.anlas),
 };
 // 取った時刻（epoch 秒）。時刻が無い・数でない・先の時刻（時計の進んだ機械）なら 0 = いちばん古い扱い。
 function takenAt(b) {
   const t = b && (b.lastSuccessAt || b.fetchedAt);
-  return typeof t === 'number' && t <= Date.now() / 1000 + 300 ? t : 0;
+  return isNum(t) && t <= Date.now() / 1000 + 300 ? t : 0;
 }
 const isOld = (b) => Math.floor(Date.now() / 1000) - takenAt(b) >= STALE_SEC;
 function withShared(cache) {
@@ -525,23 +529,29 @@ function withShared(cache) {
 function pickWindow(live, cached, cacheIsNewer) {
   const a = live && live.used_percentage != null
     ? { used: Number(live.used_percentage), resetsAt: live.resets_at || null, cached: false } : null;
-  const b = cached && typeof cached.percent === 'number' && !process.env.CLAUDE_CONFIG_DIR
+  if (process.env.CLAUDE_CONFIG_DIR) return a;
+  if (cached === null && cacheIsNewer) return null; // 取得した時点で、枠そのものが無い。stdin に残っているのは前の値
+  const b = cached && isNum(cached.percent)
     ? { used: cached.percent, resetsAt: cached.resets_at || null, cached: true } : null;
   if (!a || !b) return a || b;
+  // 片方だけリセット時刻を過ぎていれば、そちらは前の枠の値。届いた時刻が分からないとき（控えが無い）でも、これは確か。
+  const over = (w) => !!w.resetsAt && w.resetsAt <= Date.now() / 1000;
+  if (over(a) !== over(b)) return over(a) ? b : a;
   return cacheIsNewer ? b : a;
 }
 
 // stdin の枠が届いた時刻（ms）。本体は値に時刻を付けないので、セッションごとに前の描画と比べ、変わったときを届いた時刻とする。
 // total_api_duration_ms は応答のたびに増えるので（サブエージェントの応答も含む）、使用率が同じままでも届いたと分かる。
-// 控えは一時ディレクトリの小さなファイルで、値が変わったときだけ書く（中身 = 値、mtime = 届いた時刻）。
-// 控えられないときは「いま届いた」とみなす = 従来どおり stdin を優先する。
+// 控えは小さなファイルで、値が変わったときだけ書く（中身 = 値、mtime = 届いた時刻）。同じ会話を 2 つの画面で開くと、
+// 片方だけに応答が届くので、本体の pid（CLAUDE_PID）も名前に入れて分ける。
+// 控えが無い・書けないときは「いま届いた」とみなす = 従来どおり stdin を優先する。
 function liveSeenAt(data) {
   const rl = data.rate_limits;
   if (!rl || !data.session_id) return Date.now();
   const seen = JSON.stringify([rl.five_hour, rl.seven_day, data.cost && data.cost.total_api_duration_ms]);
-  const f = path.join(os.tmpdir(), 'claude-statusline-live', String(data.session_id).replace(/[^A-Za-z0-9_-]/g, '_'));
+  const f = path.join(SEEN_DIR, `${data.session_id}-${process.env.CLAUDE_PID || ''}`.replace(/[^A-Za-z0-9_-]/g, '_'));
   try { if (fs.readFileSync(f, 'utf8') === seen) return fs.statSync(f).mtimeMs; } catch (_) {}
-  try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, seen); } catch (_) {}
+  try { fs.mkdirSync(SEEN_DIR, { recursive: true }); fs.writeFileSync(f, seen); } catch (_) {}
   return Date.now();
 }
 
@@ -947,7 +957,8 @@ function render(data) {
   const age = anthropicAge(usage);
   const newer = age != null && anthropicAt(usage) * 1000 > liveSeenAt(data);
   const w5 = pickWindow(rl.five_hour, usage && usage.session, newer);
-  const w7 = pickWindow(rl.seven_day, usage && usage.weekly_all, newer);
+  // 5 時間枠は無いプランがあるので、キャッシュの null は「枠が無い」。週の枠はどのプランにもあるので、null は「読めなかった」。
+  const w7 = pickWindow(rl.seven_day, (usage && usage.weekly_all) || undefined, newer);
   // stdin 由来の 5h/7d はそのまま出す。プラン種別・Fable 等と、キャッシュから採った 5h/7d が古くなりうる。
   // 古さを言うのは「取得由来の値を実際に出しているとき」だけ。何も出していない行に
   // 経過時間だけ置いても読み手には何が古いのか分からない。
@@ -999,8 +1010,9 @@ function render(data) {
   // ほかの行と同じく、古いものは色を捨てて薄く落とし、最後に経過時間を添える。取得時刻の無い旧キャッシュは従来どおり。
   let lag = 0;
   const fade = (b, s) => {
-    if (!b.fetchedAt || !isOld(b)) return s;
-    lag = Math.max(lag, Math.floor(Date.now() / 1000) - b.fetchedAt);
+    const t = takenAt(b);
+    if (!t || !isOld(b)) return s;
+    lag = Math.max(lag, Math.floor(Date.now() / 1000) - t);
     return `${C.dim}${s.replace(/\x1b\[[0-9;]*m/g, '')}${C.reset}`;
   };
   // OpenRouter 残額（背景キャッシュ由来）。min(クレジット残高, キー期間上限残) = 実際に使い切れる額。
