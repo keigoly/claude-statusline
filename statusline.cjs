@@ -6,8 +6,8 @@
  *        主ツリーが既定ブランチ(main)以外 / linked worktree が既定ブランチを保持 なら赤＋警告記号
  *   3) [ctx] コンテキスト使用量バー │ [model] モデル/工数(effort) [→ このセッションの外注先 · 配信事業者]
  *   4) [Claude] プラン種別 │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) │
- *        モデル別週間枠 [[stale] 経過時間]   ← Pro/Max/Ultra のみ・初回応答後に出現
- *        5h は 5 時間枠のあるプランだけ（検証済みの Ultra には無い）
+ *        モデル別週間枠 [[stale] 経過時間]   ← Pro/Max/Ultra のみ
+ *        5h・7d は stdin と背景取得の新しいほう。5h は 5 時間枠のあるプランだけ（検証済みの Ultra には無い）
  *        プラン種別とモデル別週間枠は背景取得。古い間は薄く落として経過時間を赤で添える
  *   5) [OpenAI] ChatGPT のプラン │ 5h 使用率 ([reset] リセット) │ 7d 使用率 ([reset] リセット) [[stale] 経過時間]
  *        Codex の枠。Codex CLI の背景取得。Codex CLI が無い・一度も取れていなければ行ごと出ない
@@ -461,6 +461,48 @@ function readUsageCache() {
   try { return JSON.parse(fs.readFileSync(USAGE_CACHE, 'utf8')); } catch (_) { return null; }
 }
 
+// ---- 5h / 7d の出どころ（2026-12-27）----
+//
+// 値は 2 か所にある。stdin（そのセッションの直近の応答に付いてきた値）と、背景フェッチャのキャッシュ
+// （session / weekly_all）。stdin だけを見ていると、次の 2 つで今の値にならない。
+//   - 最初の応答が返るまで stdin に載らない。開いただけのセッションでは 7d が欠ける
+//   - 待機中は最後の応答の値のまま。ほかのセッションや機械で使った分が出ない
+// どちらの値にも「いつの値か」は付いていないので、新しいほうを次の順で決める。②③は Orca と同じ決め方。
+//   ① キャッシュの取得が、このセッションの最後の動き（会話の記録の更新時刻）より後 → キャッシュ。
+//      枠の途中で使用率が下がったとき（プラン変更など）は、②だけだと前の大きい値が残り続ける
+//   ② 同じ枠（リセット時刻の差が 1 分以内）→ 大きいほう。枠の中では増える一方なので、大きいほうが新しい
+//   ③ 違う枠 → リセットの遅いほう。早いほうは前の枠
+// キャッシュは既定のログインで取る。CLAUDE_CONFIG_DIR を変えたセッションは別のアカウントのことがあり、
+// 混ぜると他人の枠が出るので、そのときは従来どおり stdin だけを使う。
+function pickWindow(live, cached, cacheIsNewer) {
+  const a = live && live.used_percentage != null
+    ? { used: Number(live.used_percentage), resetsAt: live.resets_at || null, cached: false } : null;
+  const b = cached && typeof cached.percent === 'number' && !process.env.CLAUDE_CONFIG_DIR
+    ? { used: cached.percent, resetsAt: cached.resets_at || null, cached: true } : null;
+  if (!a || !b) return a || b;
+  if (cacheIsNewer) return b;
+  const d = (b.resetsAt || 0) - (a.resetsAt || 0);
+  if (Math.abs(d) <= 60) return b.used > a.used ? b : a;
+  return d > 0 ? b : a;
+}
+
+// キャッシュの取得が、セッションの最後の動きより後か。どちらかの時刻が分からなければ false（②③で決める）。
+function cacheNewerThan(transcript, cacheAgeSec) {
+  if (!transcript || cacheAgeSec == null) return false;
+  try { return Date.now() - cacheAgeSec * 1000 > fs.statSync(transcript).mtimeMs; } catch (_) { return false; }
+}
+
+// 枠 1 つの表示。リセット時刻を過ぎた枠は 0 として扱う（5・6 行目と同じ。次の取得で新しい枠の値に変わる）。
+// キャッシュから採った値が古い間は、ほかの取得した値と同じく薄く落とす。
+function renderWindow(label, w, fmtReset, stale) {
+  if (!w) return null;
+  const passed = !!(w.resetsAt && w.resetsAt <= Math.floor(Date.now() / 1000));
+  const pct = (passed ? 0 : Math.round(w.used)) + '%';
+  if (w.cached && stale) return `${C.dim}${label} ${pct}${C.reset}`;
+  const reset = w.resetsAt && !passed ? ` ${C.dim}(${ic(I.reset)}${C.dim} ${fmtReset(w.resetsAt)})${C.reset}` : '';
+  return `${label} ${paint(pct, C.green)}${reset}`;
+}
+
 // キャッシュが TTL 超過なら背景フェッチャを detached spawn（描画はブロックしない）。
 // ロックで多重起動を防ぐ（statusline はアクティブ時 ~3fps で走るため）。失敗は握りつぶす。
 function maybeRefreshUsage() {
@@ -843,10 +885,11 @@ function render(data) {
   lines.push(seg3.join(SEP));
 
   // 4) プラン種別 & レート制限（Max │ 5h │ 7d │ Fable…）
-  //    5h/7d は stdin(rate_limits) 由来の即時値。プラン種別と Fable 等モデル別枠は背景キャッシュ由来。
+  //    5h/7d は stdin(rate_limits) とキャッシュの新しいほう（pickWindow）。プラン種別と Fable 等モデル別枠は
+  //    背景キャッシュ由来。
   const usage = readUsageCache();
   const seg4 = [];
-  // 5h/7d は stdin 由来なので常に今の値。プラン種別と Fable 等だけが古くなりうる。
+  // stdin 由来の 5h/7d はそのまま出す。プラン種別・Fable 等と、キャッシュから採った 5h/7d が古くなりうる。
   // 古さを言うのは「取得由来の値を実際に出しているとき」だけ。何も出していない行に
   // 経過時間だけ置いても読み手には何が古いのか分からない。
   const age = anthropicAge(usage);
@@ -857,19 +900,13 @@ function render(data) {
   const plan = readPlanTier(usage);
   const planUnverified = !(usage && usage.tier);
   if (plan) seg4.push((stale || planUnverified) ? `${C.dim}${plan}${C.reset}` : `${C.gold}${plan}${C.reset}`);
-  // 5h は stdin に five_hour があるときだけ出す。Claude Code は API が 5 時間枠を報告している間だけ
-  // five_hour を載せる仕様で、2026-10-30 以降、検証済みの Ultra には 5 時間枠そのものが無い。
-  const fh = rl.five_hour, wk = rl.seven_day;
-  if (fh && fh.used_percentage != null) {
-    let s = `5h ${paint(Math.round(fh.used_percentage) + '%', C.green)}`;
-    if (fh.resets_at) s += ` ${C.dim}(${ic(I.reset)}${C.dim} ${fmtTime(fh.resets_at)})${C.reset}`;
-    seg4.push(s);
-  }
-  if (wk && wk.used_percentage != null) {
-    let s = `7d ${paint(Math.round(wk.used_percentage) + '%', C.green)}`;
-    if (wk.resets_at) s += ` ${C.dim}(${ic(I.reset)}${C.dim} ${fmtDateTime(wk.resets_at)})${C.reset}`;
-    seg4.push(s);
-  }
+  // 5h は、stdin かキャッシュに 5 時間枠があるときだけ出る。どちらも API が枠を報告している間だけ載り、
+  // 2026-10-30 以降、検証済みの Ultra には 5 時間枠そのものが無い（キャッシュの session も null）。
+  const newer = cacheNewerThan(data.transcript_path, age);
+  const fh = renderWindow('5h', pickWindow(rl.five_hour, usage && usage.session, newer), fmtTime, stale);
+  const wk = renderWindow('7d', pickWindow(rl.seven_day, usage && usage.weekly_all, newer), fmtDateTime, stale);
+  if (fh) seg4.push(fh);
+  if (wk) seg4.push(wk);
   // 週間モデル別制限（Fable 等）: 背景キャッシュから。リセットは 7d と同一のため省略。
   if (usage && Array.isArray(usage.scoped)) {
     for (const b of usage.scoped) { const s = renderScoped(b, stale); if (s) seg4.push(s); }

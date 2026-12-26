@@ -38,7 +38,8 @@ Node のスクリプトだけで動き、依存パッケージはありません
 
 行数は固定ではありません。Git 管理外のディレクトリでは 2 行目が消えて全体が 1 行短くなります。
 
-**4 行目のうち、プラン種別とモデル別週間枠だけは背景取得**です（stdin に載らないため）。取得が止まると
+**4 行目のうち、プラン種別とモデル別週間枠は背景取得**です（stdin に載らないため）。5h・7d は、Claude Code が渡す値と
+背景取得の値の**新しいほう**を出します（渡される値は最初の応答まで無く、待機中は最後の応答のまま変わらないため）。取得が止まると
 前回の値がそのまま出続けてしまうので、**古くなった時点で値を薄く落とし、経過時間を赤で添えます**。
 
 ```
@@ -54,7 +55,7 @@ Node のスクリプトだけで動き、依存パッケージはありません
 名前は Anthropic が返す表示名をそのまま使うため、**プランが改称されてもコードの変更なしで追従します**
 （2026-10-30 に Max 5x は Max、Max 20x は Ultra へ改称されました）。
 
-5h は Claude Code が 5 時間枠を渡しているときだけ出ます。検証済みの Ultra には 5 時間枠が無いので、
+5h は 5 時間枠のあるプランでだけ出ます。検証済みの Ultra には 5 時間枠が無いので、
 4 行目はプラン種別の次が 7d になります。
 
 **色の意味**
@@ -105,12 +106,15 @@ ln -s ~/src/claude-statusline/statusline.cjs ~/.claude/statusline.cjs
   "statusLine": {
     "type": "command",
     "command": "/usr/bin/env node /Users/you/.claude/statusline.cjs",
-    "padding": 0
+    "padding": 0,
+    "refreshInterval": 30
   }
 }
 ```
 
-`refreshInterval` は不要です（配色が静的なため）。
+`refreshInterval` は、操作していない間も描き直す間隔（秒）です。**付けないと、待機中のセッションは最後に描いた表示のまま
+止まります**（ほかのセッションで使った分も、背景で取り直した値も、次に操作するまで出ません）。背景取得は既定 5 分ごとなので、
+30 秒で足ります。書き足せば、開いているセッションにもそのまま効きます。
 
 ### 4. 動作を確認する
 
@@ -163,7 +167,8 @@ cp integrations/orca/statusline-orca.sh ~/.claude/statusline-orca.sh
   "statusLine": {
     "type": "command",
     "command": "sh \"$HOME/.claude/statusline-orca.sh\"",
-    "padding": 0
+    "padding": 0,
+    "refreshInterval": 30
   }
 }
 ```
