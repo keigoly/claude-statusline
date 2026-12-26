@@ -234,6 +234,30 @@ node -e 'console.log(require(require("os").homedir() + "/.claude/statusline-usag
 
 `status` が `ok` なら取れています。`not_logged_in` は、ログインが切れているか、API キーでログインしています（API キーにはプランの枠がありません）。
 
+### 10.（任意）複数の機械で同じ表示にする
+
+Codex の枠と残額は、ログインした機械と API キーを置いた機械でしか取れません。機械の間で同期しているフォルダ
+（Syncthing など）を 1 つ用意すると、取れた機械の値がほかの機械にも出ます。ログインや API キーを機械ごとに配る必要はありません。
+
+1. 同期するフォルダを 1 つ作る（例: `~/.claude/statusline-share`。`~/.claude` そのものは同期しないでください）
+2. それぞれの機械で、`env` にその場所を書く（場所は機械ごとに違っていて構いません。Windows も `/` 区切りで書けます）
+
+```json
+{
+  "env": {
+    "STATUSLINE_SHARE_DIR": "/Users/you/.claude/statusline-share"
+  }
+}
+```
+
+各機械の背景フェッチャが `usage/<機械>-<ユーザー>.json` に自分で取った値を書き、statusline は、**自分で取れないものと古いものだけ**を
+いちばん新しいファイルから借ります。
+
+- 入るのは Codex の枠と残額だけです。API キーやトークンは入りません
+- Claude と Antigravity の枠は分け合いません（機械ごとに違うアカウントでログインしていることがあるため）
+- 取っている機械が止まると値は古くなり、薄く落ちて経過時間が付きます
+- `logos/` に置いたロゴの PNG は、手元に無い機械でも使われます
+
 ## 設定
 
 すべて環境変数です。`settings.json` の `env` に書けます。**未設定でも動作し、該当機能が出ないだけです**（fail-open）。
@@ -264,6 +288,7 @@ node -e 'console.log(require(require("os").homedir() + "/.claude/statusline-usag
 | `STATUSLINE_LOGOS` | `auto` | ロゴ画像。`auto` は端末が Ghostty か、Kitty の画像方式を有効にした Orca のときだけ、`on` で常に、`off` で出さない |
 | `STATUSLINE_LOGO_DIR` | `~/.claude/statusline-logos` | ロゴの PNG（`claude.png` / `antigravity.png` / `gemini.png` / `openai.png`）を置くディレクトリ |
 | `STATUSLINE_LOGO_RESEND_SEC` | `60` | ロゴ画像を端末へ送り直す間隔（秒） |
+| `STATUSLINE_SHARE_DIR` | 未設定 | 機械の間で同期しているフォルダ。Codex の枠・残額・ロゴを分け合う（上の「複数の機械で同じ表示にする」） |
 
 ## OpenRouter 連携
 
@@ -325,6 +350,8 @@ Claude Code は、起動するコマンドへ環境変数 `CLAUDE_CODE_SESSION_I
 | キーの期間上限残 = `limit_remaining` | `/key` |
 
 着色は**残額の絶対値**で決めます（$15 超=緑 / $15 以下=黄 / $10 以下=赤 / $5 以下=紫）。上限に対する割合ではなく「あと何ドル使えるか」で危険度が決まるためです。クレジットを買い足せば自動的に上限側へ切り替わります。同じキーを複数環境で使い回している場合、この値は**それらの合算**になります。
+
+取得に失敗しても前回の値を保ち、古くなったら 4 行目と同じく薄く落として経過時間を添えます（RunPod と Anlas も同じ）。
 
 ## Codex の枠（5 行目）
 

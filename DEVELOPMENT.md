@@ -372,6 +372,28 @@ stdin の `session_id` と突き合わせる。Claude Code は起動するコマ
 Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちても、もう片方が取れていれば
 キャッシュへ載せる。これにより片方の障害でもう片方の表示が消えることはない。
 
+取れなかったときは前回の値を残すので、古くなったら（`STALE_SEC`）色を捨てて薄く落とし、行の最後に経過時間を添える
+（2026-12-27）。それまでは何日前の残額でも今の値と同じ見た目だった。
+
+## 機械の間の共有 (`STATUSLINE_SHARE_DIR`・2026-12-27)
+
+Codex の枠と残額は、どの機械で見ても同じ値なのに、取れるのは Codex CLI にログインした機械と API キーを置いた機械だけで、
+機械ごとに出る行が違っていた。ログインや鍵を全部の機械に配る代わりに、取れた機械の値を同期フォルダ越しに渡す。
+
+```
+<共有>/usage/<機械>-<ユーザー>.json   {"codex":{…},"openrouter":{…},"runpod":{…},"novelai":{…}}   ← キャッシュと同じ形
+<共有>/logos/*.png                    手元の STATUSLINE_LOGO_DIR に無いロゴだけ、ここから使う
+```
+
+- 書くのは `usage-fetch.cjs` の `writeShare()`。キャッシュを書くどの経路（成功・期限切れ・429・クールダウン中）でも書く
+- 読むのは `statusline.cjs` の `withShared()`。**自分の値が新しければ読まない。** 無いか古い項目だけ、取得時刻のいちばん新しいものを借りる。
+  いつも新しいほうを採ると、機械ごとに違う API キーを使っているときに 2 つの値の間で揺れる
+- **借りた値を自分のキャッシュに書かない。** 書くと次の取得でそのまま共有へ戻り、又貸しになる
+- 1 つのファイルに書くのは 1 つの機械の 1 ユーザーだけなので、同期の衝突が起きない
+- **Claude と Antigravity の枠は入れない。** 機械ごとに違うアカウントでログインしていることがあり、他人の枠を出しかねない
+- 共有フォルダが無ければ作らずに何もしない。パスを書き間違えたときに、同期されない場所へ書き続けないため
+- ほかの機械から来た文字列（プラン名）は、制御文字を落としてから端末へ出す
+
 ## Codex の枠 (5 行目・2026-12-25)
 
 ChatGPT プランの枠を、Claude の行と Antigravity の行の間に足した。**この日より前の日付の節にある「5 行目」
@@ -796,6 +818,24 @@ g STATUSLINE_CODEX_BIN=/nonexistent                    # ④ not_installed
 printf '#!/bin/sh\nexit 2\n' > $S/die; chmod +x $S/die; g STATUSLINE_CODEX_BIN=$S/die   # ⑤ error（応答の前に終わる）
 rm $H/.claude/statusline-usage-cache.json; g STATUSLINE_CODEX_BIN=   # ⑥ 前回値なしの not_installed → null
 ```
+
+### 機械の間の共有（一時的な HOME と共有フォルダで）
+
+```sh
+H=$(mktemp -d); mkdir -p $H/.claude $H/share/usage; now=$(date +%s)
+echo '{"openrouter":null}' > $H/.claude/statusline-usage-cache.json      # 新しいキャッシュ（取得は起動しない）
+put() { echo "{\"codex\":{\"plan\":\"plus\",\"windows\":[{\"minutes\":300,\"used\":7,\"resetsAt\":null}],\"lastSuccessAt\":$2,\"status\":\"ok\"},
+  \"runpod\":{\"balance\":12.3,\"fetchedAt\":$2}}" > $H/share/usage/$1.json; }
+r() { echo '{}' | env HOME=$H STATUSLINE_SHARE_DIR=$H/share node statusline.cjs | sed 's/\x1b\[[0-9;]*m//g'; }
+put a $((now-60)); r          # ① 5 行目と 7 行目が出る
+put a $((now-10800)); r       # ② 両方とも薄く落ちて「3時間前」
+put b $((now-60)); r          # ③ b のほうを使う
+echo '{broken' > $H/share/usage/c.json; r; rm -rf $H/share; r   # ④ 壊れたファイルは飛ばす ⑤ フォルダが無ければ行が消える
+```
+
+書く側は、`STATUSLINE_KEYCHAIN_SERVICE=none` などで本物に触れない形（「プラン名」の試験と同じ）で
+`STATUSLINE_SHARE_DIR` を付けて動かす。必ず通すパターン: 取得成功・トークン無し・429・クールダウン中（どれも書く）、
+フォルダが無い・書けない（落ちずにキャッシュだけ書く）、未設定（何も書かない）、借りた値が自分のファイルに入らない。
 
 ### 5〜7 行目とロゴ
 

@@ -13,9 +13,10 @@
  *        Codex の枠。Codex CLI の背景取得。Codex CLI が無い・一度も取れていなければ行ごと出ない
  *   6) [Antigravity] AG プラン │ グループごとの 5h・7d 使用率 ([reset] リセット) [[stale] 経過時間]
  *        agy usage の背景取得。agy が無い・一度も取れていなければ行ごと出ない
- *   7) [wallet] OR/RP/Anlas 残額（2026-12-11 に 4 行目から移した）
+ *   7) [wallet] OR/RP/Anlas 残額 [[stale] 経過時間]（2026-12-11 に 4 行目から移した）
  *   8) [pr] PR #番号
  *   4〜6 行目の先頭は、Ghostty か Orca でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
+ *   5・7 行目の値とロゴは、STATUSLINE_SHARE_DIR があれば、ほかの機械が置いたものも使う。
  *
  * stdin: Claude Code が渡す JSON（https://code.claude.com/docs/en/statusline 準拠）。
  *   model.display_name … 現在セッションのモデル
@@ -101,6 +102,8 @@ const ic = (g) => `${C.orange}${g}${C.reset}`;
 // それ以外は従来の Nerd Font の記号に戻る。Kitty の画像方式を知らない端末では、プレースホルダ文字が
 // 豆腐（□）になるため。ロゴの PNG はリポジトリに入れない（各社の商標のため。置き場所は README）。
 const LOGO_DIR = process.env.STATUSLINE_LOGO_DIR || path.join(os.homedir(), '.claude', 'statusline-logos');
+// 機械の間で同期しているフォルダ（任意・2026-12-27）。既定パスは持たない。使い道は withShared() と logoFile()。
+const SHARE_DIR = process.env.STATUSLINE_SHARE_DIR || null;
 // 画像の番号。同じ端末でほかのプログラムが使う番号と重ならないよう、大きめの固定値にする。
 const LOGOS = {
   claude:      { id: 0x5C0001, file: 'claude.png' },
@@ -124,11 +127,16 @@ function logosEnabled() {
   if (/^ghostty$/i.test(tp)) return true;
   return /^orca$/i.test(tp) && process.env.ORCA_IMAGE_PROTOCOL === 'kitty';
 }
+// 手元に無いロゴは、共有の置き場の logos/ から使う（足したロゴを機械ごとに配らなくて済むように）。
 function logoFile(name) {
   const l = LOGOS[name];
   if (!l) return null;
-  const f = path.join(LOGO_DIR, l.file);
-  try { fs.accessSync(f, fs.constants.R_OK); return f; } catch (_) { return null; }
+  for (const dir of [LOGO_DIR, SHARE_DIR && path.join(SHARE_DIR, 'logos')]) {
+    if (!dir) continue;
+    const f = path.join(dir, l.file);
+    try { fs.accessSync(f, fs.constants.R_OK); return f; } catch (_) {}
+  }
+  return null;
 }
 // ロゴを出せるならプレースホルダ文字（2 マス）、出せないなら null（呼び出し側が記号に戻す）。
 // 結合文字は Kitty の対応表の先頭 2 つ（U+0305 = 0、U+030D = 1）で、行 0 の列 0・列 1 を表す。
@@ -461,6 +469,34 @@ function readUsageCache() {
   try { return JSON.parse(fs.readFileSync(USAGE_CACHE, 'utf8')); } catch (_) { return null; }
 }
 
+// ---- ほかの機械が取った値を借りる（任意・2026-12-27）----
+//
+// Codex の枠と残額は、どの機械で見ても同じ値（アカウントに付く値）なのに、取れるのは Codex CLI にログインした機械と
+// API キーを置いた機械だけだった。ログインや鍵を機械ごとに配る代わりに、取れた機械の値を借りる。
+// STATUSLINE_SHARE_DIR のフォルダに、各機械のフェッチャが `usage/<機械>-<ユーザー>.json` を書いている
+// （usage-fetch.cjs の writeShare）。
+//   - 自分で取った新しい値があれば、それを使う。無いか古いものだけ、いちばん新しい値を借りる
+//   - 借りた値は描くときに重ねるだけで、自分のキャッシュには書かない（書くと又貸しになり、古い値が新しく見える）
+//   - Claude と Antigravity の枠は借りない。機械ごとにログインが違うことがあり、他人の枠を出しかねない
+const SHARE_KEYS = ['codex', 'openrouter', 'runpod', 'novelai'];
+const takenAt = (b) => Number(b && (b.lastSuccessAt || b.fetchedAt)) || 0;
+const isOld = (b) => Math.floor(Date.now() / 1000) - takenAt(b) >= STALE_SEC;
+function withShared(cache) {
+  const want = SHARE_DIR ? SHARE_KEYS.filter((k) => isOld(cache && cache[k])) : [];
+  if (!want.length) return cache;
+  const dir = path.join(SHARE_DIR, 'usage');
+  let names;
+  try { names = fs.readdirSync(dir); } catch (_) { return cache; }
+  const out = Object.assign({}, cache);
+  for (const n of names) {
+    if (n.startsWith('.') || !n.endsWith('.json')) continue; // 同期や書き込みの途中のファイルは読まない
+    let j;
+    try { j = JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8')); } catch (_) { continue; }
+    for (const k of want) if (j && takenAt(j[k]) > takenAt(out[k])) out[k] = j[k];
+  }
+  return out;
+}
+
 // ---- 5h / 7d の出どころ（2026-12-27）----
 //
 // 値は 2 か所にある。stdin（そのセッションの直近の応答に付いてきた値）と、背景フェッチャのキャッシュ
@@ -726,7 +762,9 @@ function renderCodex(cx) {
   const age = cx.lastSuccessAt ? Math.max(0, nowSec - cx.lastSuccessAt) : null;
   const stale = age == null || age >= STALE_SEC;
   // "plus" → "Plus"。行頭の印が ChatGPT を示すので、ほかの行と同じくプラン名だけにする。
-  const plan = cx.plan ? cx.plan.charAt(0).toUpperCase() + cx.plan.slice(1) : 'GPT';
+  // ほかの機械から借りた値のこともあるので、制御文字を落としてから端末へ出す。
+  const name = String(cx.plan || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '');
+  const plan = name ? name.charAt(0).toUpperCase() + name.slice(1) : 'GPT';
   const seg = [stale ? `${C.dim}${plan}${C.reset}` : `${C.gold}${plan}${C.reset}`];
   for (const w of cx.windows) {
     if (!w || typeof w.used !== 'number' || typeof w.minutes !== 'number') continue;
@@ -887,7 +925,7 @@ function render(data) {
   // 4) プラン種別 & レート制限（Max │ 5h │ 7d │ Fable…）
   //    5h/7d は stdin(rate_limits) とキャッシュの新しいほう（pickWindow）。プラン種別と Fable 等モデル別枠は
   //    背景キャッシュ由来。
-  const usage = readUsageCache();
+  const usage = withShared(readUsageCache());
   const seg4 = [];
   // stdin 由来の 5h/7d はそのまま出す。プラン種別・Fable 等と、キャッシュから採った 5h/7d が古くなりうる。
   // 古さを言うのは「取得由来の値を実際に出しているとき」だけ。何も出していない行に
@@ -940,18 +978,26 @@ function render(data) {
 
   // 7) 残額（2026-12-11 に 4 行目から移した。4 行目はプランの枠だけにする）
   const seg6 = [];
+  // 残額の古さ（2026-12-27）。取得が止まっても前回の値を残すうえ、借りた値は相手の機械が止まっている間そのまま残る。
+  // ほかの行と同じく、古いものは色を捨てて薄く落とし、最後に経過時間を添える。取得時刻の無い旧キャッシュは従来どおり。
+  let lag = 0;
+  const fade = (b, s) => {
+    if (!b.fetchedAt || !isOld(b)) return s;
+    lag = Math.max(lag, Math.floor(Date.now() / 1000) - b.fetchedAt);
+    return `${C.dim}${s.replace(/\x1b\[[0-9;]*m/g, '')}${C.reset}`;
+  };
   // OpenRouter 残額（背景キャッシュ由来）。min(クレジット残高, キー期間上限残) = 実際に使い切れる額。
   // 着色は balanceColor（残額の絶対値）。使用率ではなく「あと何ドル使えるか」で危険度が決まるため。
   const or = usage && usage.openrouter;
   if (or && typeof or.remaining === 'number') {
-    seg6.push(`OR ${paint(fmtUsd(or.remaining), balanceColor(or.remaining))}`);
+    seg6.push(fade(or, `OR ${paint(fmtUsd(or.remaining), balanceColor(or.remaining))}`));
   }
   // RunPod 残額。純粋なプリペイドで上限の概念が無いため、％ではなく実額の絶対値で着色する。
   // ここが枯れると画像生成が全停止し、ネットワークボリューム（=モデル）ごと失われ得るので、
   // 残額は常に見えている方がよい。しきい値は OpenRouter と共通（balanceColor）。
   const rp = usage && usage.runpod;
   if (rp && typeof rp.balance === 'number') {
-    seg6.push(`RP ${paint(fmtUsd(rp.balance), balanceColor(rp.balance))}`);
+    seg6.push(fade(rp, `RP ${paint(fmtUsd(rp.balance), balanceColor(rp.balance))}`));
   }
   // NovelAI の Anlas 残高。**USD ではないので balanceColor は使えない**
   // （あちらはドルの絶対額に合わせたしきい値）。Opus の月間付与 10,000 を基準に、
@@ -971,8 +1017,9 @@ function render(data) {
       label = `Anlas ${paint(String(total), anlasColor(total))}`;
       if (nai.anlas <= 0 && purchased > 0) label += paint('(購入分)', C.yellow);
     }
-    seg6.push(label);
+    seg6.push(fade(nai, label));
   }
+  if (lag) seg6.push(`${ic(I.stale)} ${paint(fmtAge(lag) + '前', C.red)}`);
   if (seg6.length) lines.push(`${ic(I.wallet)} ${seg6.join(SEP)}`);
 
   // 8) PR

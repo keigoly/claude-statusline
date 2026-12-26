@@ -83,6 +83,29 @@ function writeCache(obj) {
   } catch (_) { try { fs.unlinkSync(`${CACHE}.${process.pid}.tmp`); } catch (__) {} }
 }
 
+// ---- ほかの機械へ値を渡す（任意・2026-12-27）----
+// STATUSLINE_SHARE_DIR は、機械の間で同期しているフォルダ（Syncthing など）。未設定なら何もしない。
+// `usage/<機械>-<ユーザー>.json` に、この機械が自分で取った Codex の枠と残額を書く。借りる側と、Claude・Antigravity の
+// 枠を渡さない理由は statusline.cjs の withShared を参照。1 つのファイルに書くのは 1 つの機械だけなので、同期は衝突しない。
+// フォルダそのものは作らない（パスの書き間違いで、同期されない場所に書き続けないように）。
+const SHARE_DIR = process.env.STATUSLINE_SHARE_DIR || null;
+function writeShare(cache) {
+  if (!SHARE_DIR) return;
+  const out = {};
+  if (cache.codex && cache.codex.lastSuccessAt) out.codex = cache.codex;
+  for (const k of ['openrouter', 'runpod', 'novelai']) if (cache[k]) out[k] = cache[k];
+  if (!Object.keys(out).length) return;
+  let tmp;
+  try {
+    const dir = path.join(SHARE_DIR, 'usage');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir);
+    const name = `${os.hostname()}-${os.userInfo().username}`.replace(/[^A-Za-z0-9._-]/g, '_');
+    tmp = path.join(dir, `.${name}.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(out));
+    fs.renameSync(tmp, path.join(dir, `${name}.json`));
+  } catch (_) { try { fs.unlinkSync(tmp); } catch (__) {} }
+}
+
 // API キーの解決。env が最優先。無ければ STATUSLINE_ENV_FILE が指す dotenv 形式
 // （`KEY=VALUE`・`#` 始まりはコメント）のファイルから 1 キーだけ取り出す。既定パスは持たない。
 // 値はメモリ上のみ。ログにも stdout にも一切出さない（このプロセスは stdio:'ignore' で起動される）。
@@ -639,7 +662,7 @@ async function main() {
   let refresh = sched.refresh || null;
   // ログインの期限（epoch 秒）。資格情報を読んだあとに決まり、成功・失敗どちらの経路でも書く。
   let loginExpiresAt = null;
-  const finish = (anthropic) => { writeCache(Object.assign(base, { anthropic })); unlock(); };
+  const finish = (anthropic) => { writeCache(Object.assign(base, { anthropic })); writeShare(base); unlock(); };
   // 失敗・見送り時: 最後に成功した時刻は保ったまま、状態だけ更新して終わる。
   const halt = (status, cooldownUntil, failures) => finish({
     lastSuccessAt: sched.lastSuccessAt || null,
@@ -771,6 +794,7 @@ async function main() {
   }
 
   writeCache(out);
+  writeShare(out);
   unlock();
 }
 
