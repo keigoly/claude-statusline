@@ -833,12 +833,16 @@ function selfUpdate() {
   }).trim();
   const git = (...args) => run('git', args);
   const now = Math.floor(Date.now() / 1000);
-  let status, rejected, tmp;
+  const firstLine = (e) => String(e && e.message).split('\n')[0];
+  // 試して動かなかった版（{version, at, why}）。通信の失敗など、ほかの理由で終わった回にも書き継ぐ。消すと、同じ版をすぐにまた試す。
+  let rejected, status, tmp;
+  try { ({ rejected } = JSON.parse(fs.readFileSync(SELF_STATUS, 'utf8'))); } catch (_) {}
   try {
     // git のフックの中などで始まったセッションでは、GIT_DIR などが別の repo を指している。残すとそちらを動かしてしまう。
     for (const k of git('rev-parse', '--local-env-vars').split(/\s+/)) delete env[k];
     // dotfiles などの repo の直下にファイルを置いた場合も、.git は同じフォルダにある。その repo は動かさない。
-    if (!/[/\\:]claude-statusline(\.git)?\/?$/.test(git('config', 'remote.origin.url'))) throw new Error('origin が claude-statusline ではない');
+    // `git config` は URL が複数あると最後のものを返す。git fetch が使うのは最初のもので、get-url はそれを返す。
+    if (!/[/\\:]claude-statusline(\.git)?\/?$/.test(git('remote', 'get-url', 'origin'))) throw new Error('origin が claude-statusline ではない');
     const ready = () => {
       if (git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('main にいない');
       if (git('status', '--porcelain', '--untracked-files=no')) throw new Error('手元に変更がある');
@@ -848,34 +852,39 @@ function selfUpdate() {
     const next = git('rev-parse', 'refs/remotes/origin/main');
     if (next === git('rev-parse', 'HEAD')) { status = '最新'; return; }
     git('merge-base', '--is-ancestor', 'HEAD', next);
-    let last = {};
-    try { last = JSON.parse(fs.readFileSync(SELF_STATUS, 'utf8')); } catch (_) {}
-    if (last.rejected === next && now - last.at < SELF_RETRY_SEC) return; // 記録は前のまま残す
+    if (rejected && rejected.version === next && now - rejected.at < SELF_RETRY_SEC) throw new Error(rejected.why);
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-statusline-new-'));
     const index = { GIT_INDEX_FILE: path.join(tmp, 'index') }; // 本物の index に触れずに、新しい版を書き出す
     run('git', ['read-tree', next], index);
     run('git', ['checkout-index', '-a', `--prefix=${tmp}/new/`], index);
-    rejected = next;
-    tryOut(path.join(tmp, 'new'), path.join(tmp, 'home'));
+    try {
+      tryOut(path.join(tmp, 'new'), path.join(tmp, 'home1'), false);
+      tryOut(path.join(tmp, 'new'), path.join(tmp, 'home2'), true);
+    } catch (e) {
+      rejected = { version: next, at: now, why: firstLine(e) };
+      throw e;
+    }
     rejected = undefined;
     ready(); // 取得と試しの間に、ブランチを替えたり編集を始めたりしているかもしれない
     // --no-overwrite-ignore: 無視対象のファイル（CLAUDE.local.md など）を上流が追跡し始めたとき、git は既定では黙って上書きする
     git('merge', '--quiet', '--ff-only', '--no-overwrite-ignore', next);
     status = '更新した';
   } catch (e) {
-    status = String(e && e.message).split('\n')[0];
+    status = firstLine(e);
   } finally {
     try { if (tmp) fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); } catch (_) {}
-    try { if (status) fs.writeFileSync(SELF_STATUS, JSON.stringify({ status, at: now, rejected })); } catch (_) {}
+    try { fs.writeFileSync(SELF_STATUS, JSON.stringify({ status, at: now, rejected })); } catch (_) {}
   }
 }
 
-// 新しい版を取り込む前に、写しを 1 回動かしてみる。動かなければ例外にする。
+// 新しい版を取り込む前に、写しを動かしてみる。動かなければ例外にする。
 // 起動で落ちる版が入ると、どの機械でも表示が消え、直した版を取りに行くこのファイルも動かないので、自分では戻れないため。
-// 見るのは、渡したモデル名を描くことと、描画が起動したフェッチャがキャッシュを書くことだけ（守る約束は DEVELOPMENT.md）。
+// 見るのは、渡したモデル名を描くことと、描画が起動したフェッチャがキャッシュを書き直すことだけ（守る約束は DEVELOPMENT.md）。
 // 「何か出る」だけでは足りない。描画は例外を握りつぶして、フォルダ名だけの行を出すため。
-// 空の HOME で動かし、鍵もログインも渡さないので、通信はせず、本物のキャッシュにも触れない。
-function tryOut(dir, home) {
+// キャッシュの無い HOME と、この機械のキャッシュの写しを置いた HOME（cached）で 1 回ずつ動かす。前者だけだと、
+// Codex が null の機械でだけ落ちる版などが通り、後者だけだと、キャッシュが無いと取得を始めない版が通る。
+// どちらも一時の HOME で、鍵もログインも渡さないので、通信はせず、本物のキャッシュにも触れない。
+function tryOut(dir, home, cached) {
   fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
   const input = JSON.stringify({ session_id: 'tryout', model: { display_name: 'tryout' }, context_window: { used_percentage: 1 },
     rate_limits: { seven_day: { used_percentage: 1, resets_at: 1 } } });
@@ -887,12 +896,14 @@ function tryOut(dir, home) {
       STATUSLINE_CLAUDE_BIN: '', STATUSLINE_AGY_BIN: '', STATUSLINE_CODEX_BIN: '',
     },
   };
+  const cache = path.join(home, '.claude', path.basename(CACHE));
+  if (cached && fs.existsSync(CACHE)) { fs.copyFileSync(CACHE, cache); fs.utimesSync(cache, 1, 1); } // 1970 年 = 期限切れ。書き直されたことも時刻で分かる
+  const written = () => { try { return fs.statSync(cache).mtimeMs > 1000; } catch (_) { return false; } };
   for (const f of fs.readdirSync(dir)) if (f.endsWith('.cjs')) execFileSync(process.execPath, ['--check', path.join(dir, f)], opts);
   const out = execFileSync(process.execPath, [path.join(dir, 'statusline.cjs')], opts);
   if (!out.replace(/\x1b\[[0-9;]*m/g, '').includes('tryout')) throw new Error('新しい版が描けない');
-  const cache = path.join(home, '.claude', path.basename(CACHE));
-  for (let i = 0; i < 100 && !fs.existsSync(cache); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-  if (!fs.existsSync(cache)) throw new Error('新しい版がキャッシュを書かない');
+  for (let i = 0; i < 100 && !written(); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  if (!written()) throw new Error('新しい版がキャッシュを書かない');
 }
 
 main().catch(() => unlock()).then(sweepSeen).then(selfUpdate);

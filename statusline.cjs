@@ -530,12 +530,14 @@ function pickWindow(live, cached, cacheIsNewer) {
   const a = live && live.used_percentage != null
     ? { used: Number(live.used_percentage), resetsAt: live.resets_at || null, cached: false } : null;
   if (process.env.CLAUDE_CONFIG_DIR) return a;
-  if (cached === null && cacheIsNewer) return null; // 取得した時点で、枠そのものが無い。stdin に残っているのは前の値
   const b = cached && isNum(cached.percent)
     ? { used: cached.percent, resetsAt: cached.resets_at || null, cached: true } : null;
+  const over = (w) => !!w.resetsAt && w.resetsAt <= Date.now() / 1000;
+  // 取得した側にもう枠が無く、stdin の枠も終わっている（5 時間枠の無いプランへ変えたあとなど）。
+  // 終わる前の値は残す。キャッシュの null は「読めなかった」こともあるため。
+  if (a && over(a) && cached === null && cacheIsNewer) return null;
   if (!a || !b) return a || b;
   // 片方だけリセット時刻を過ぎていれば、そちらは前の枠の値。届いた時刻が分からないとき（控えが無い）でも、これは確か。
-  const over = (w) => !!w.resetsAt && w.resetsAt <= Date.now() / 1000;
   if (over(a) !== over(b)) return over(a) ? b : a;
   return cacheIsNewer ? b : a;
 }
@@ -955,10 +957,9 @@ function render(data) {
   const usage = withShared(readUsageCache());
   const seg4 = [];
   const age = anthropicAge(usage);
-  const newer = age != null && anthropicAt(usage) * 1000 > liveSeenAt(data);
+  const newer = anthropicAt(usage) * 1000 > liveSeenAt(data); // キャッシュがまだ無くても、stdin の届いた時刻は控えておく
   const w5 = pickWindow(rl.five_hour, usage && usage.session, newer);
-  // 5 時間枠は無いプランがあるので、キャッシュの null は「枠が無い」。週の枠はどのプランにもあるので、null は「読めなかった」。
-  const w7 = pickWindow(rl.seven_day, (usage && usage.weekly_all) || undefined, newer);
+  const w7 = pickWindow(rl.seven_day, usage && usage.weekly_all, newer);
   // stdin 由来の 5h/7d はそのまま出す。プラン種別・Fable 等と、キャッシュから採った 5h/7d が古くなりうる。
   // 古さを言うのは「取得由来の値を実際に出しているとき」だけ。何も出していない行に
   // 経過時間だけ置いても読み手には何が古いのか分からない。
