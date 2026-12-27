@@ -10,6 +10,7 @@
 | `usage-fetch.cjs` | 背景フェッチャ。ネットワークへ出るのはこのプロセスだけ。結果をキャッシュへ atomic に書く |
 | `logo-send.cjs` | ロゴ画像の送り手（2026-12-11）。本体が detached で起動し、Claude Code の端末へ画像の命令を書く。ネットワークには出ない |
 | `logo-send-win.ps1` | 送り手の Windows 用の下請け（2026-12-12）。Claude Code 本体のコンソールへ `AttachConsole` でつなぎ、受け取った命令を書く |
+| `integrations/` | 無くても本体は動く部品。`orca/` は Orca との併存、`login-renew/` はログインの更新（2026-12-27・別に `DEVELOPMENT.md` がある） |
 
 キャッシュは `~/.claude/statusline-usage-cache.json`。
 
@@ -263,6 +264,9 @@ statusline は本体から spawn されるので、書き戻し用の `claude -p
   `loginExpiresAt` は遅いほうなので、そのまま数えると最大 3 日長く見える。幅に入ったら「わずか」
 - 切れたあとの理由は「ログイン期限切れ・claude auth login で復帰」。書き戻しで戻る「token 期限切れ・
   claude -p で復帰」と言葉を分ける
+
+再ログインのうち、承認のほかを引き受けるのが `integrations/login-renew`（2026-12-27）。作りと確かめたことは
+[その DEVELOPMENT.md](./integrations/login-renew/DEVELOPMENT.md) に置く。
 
 `CLAUDE_CONFIG_DIR` や `CLAUDE_CODE_OAUTH_TOKEN` を立てた環境で再ログインするときは、書き戻しと同じ理由で
 既定の保存先へ向ける。

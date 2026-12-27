@@ -280,6 +280,39 @@ Codex の枠と残額は、ログインした機械と API キーを置いた機
 
 **`origin` に入った変更が、確認なしでそのまま動くようになります。** 自分で管理している repo（fork を含む）を `origin` にしているときだけ有効にしてください。
 
+### 12.（任意）ログインの更新を、承認 1 回で済ませる（macOS）
+
+Claude Code のログインは約 30 日で切れ、使っても延びません。更新にはブラウザでの承認が必ず要るので、全部を自動にはできません。
+`integrations/login-renew` は、承認のほかを引き受けます。終わりが近づくと手元の Mac に確認の窓が出て、
+「承認ページを開く」を押すとブラウザに Claude のページが開きます。そこで承認すれば終わりです。
+**ssh でつながる別の Mac のログインも、手元のブラウザで承認できます**（その Mac の画面を操作する必要はありません）。
+
+対象を `~/.claude/login-renew/config.json` に書きます。`ssh` を省くと、この Mac です。
+
+```json
+{ "targets": [{ "name": "この Mac" }, { "name": "Mac mini", "ssh": "user@mac-mini" }] }
+```
+
+```sh
+cd integrations/login-renew
+node login-renew.cjs status             # 機械ごとの、いまのログインの終わり
+node login-renew.cjs install            # 15 分ごとの確認を launchd に登録する（外すときは uninstall）
+node login-renew.cjs renew "Mac mini"   # 確認を待たずに、いま更新する
+```
+
+- 窓が出るのは、早ければ切れる日の 5 日前から、本人が画面の前にいるときだけです。「あとで」を押すと 12 時間おきます
+- どの Mac にも、Claude Code 2.1.318 以降が要ります（それより古いと、終わりの日が分かりません）
+- 別の Mac には、パスワードを聞かれずに ssh で入れて、その Mac の画面にログインしたままになっている必要があります（ログインを保存するキーチェーンが、ssh の中では開かないため）
+- 経過と結果は `~/.claude/login-renew/log.jsonl` に残ります（承認ページの URL やアカウントは書きません）
+
+**更新し忘れたときの控え**も用意できます。`claude setup-token` で作った 1 年もつトークンを、`export CLAUDE_CODE_OAUTH_TOKEN=...` の形で
+`~/.claude_token.env`（権限 600）に置き、`~/.zshrc` に次の 1 行を足すと、ログインが切れるおそれのある間だけ、新しく起こす `claude` がそのトークンで動きます（ssh の中のように、ログインを読めないときも同じです）。
+ふだんから使わないのは、このトークンでは Remote Control と claude.ai のコネクタが使えないためです。
+
+```sh
+source <このリポジトリ>/integrations/login-renew/fallback.zsh
+```
+
 ## 設定
 
 すべて環境変数です。`settings.json` の `env` に書けます。**未設定でも動作し、該当機能が出ないだけです**（fail-open）。
