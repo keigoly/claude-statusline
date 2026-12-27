@@ -257,6 +257,10 @@ statusline は本体から spawn されるので、書き戻し用の `claude -p
   成功・期限切れ・429 などどの経路でも書く。資格情報に期限が無ければ `null`、クールダウン中は前回の値のまま
 - statusline は残りが `LOGIN_WARN_SEC`（既定 5 日）以内になったら `ログイン残り 3日` を出す
   （1 日を切ったら赤）。`loginExpiresAt` の無いキャッシュでは何も出さない
+- 残りは、早ければ切れる時刻までを数える（2026-12-27）。本体は終わりを 3 日の幅で示し（`claude auth status --text` の
+  `Sign-in ends: between 2026-11-20 and 2026-11-23`）、早いほうより前にログインし直すよう
+  [案内している](https://code.claude.com/docs/en/authentication#check-when-a-stored-login-ends)。
+  `loginExpiresAt` は遅いほうなので、そのまま数えると最大 3 日長く見える。幅に入ったら「わずか」
 - 切れたあとの理由は「ログイン期限切れ・claude auth login で復帰」。書き戻しで戻る「token 期限切れ・
   claude -p で復帰」と言葉を分ける
 
@@ -780,7 +784,7 @@ security delete-generic-password -a "$USER" -s "$SVC"; cp /tmp/cache.bak "$C"
 同じ実行内で `status: ok` になり `refresh.result = refreshed` が残る。
 
 ログインの期限の予告は、キャッシュの `anthropic.loginExpiresAt` を書き換えて確認する（上の `back` と同じく、
-先にキャッシュを退避する）。
+先にキャッシュを退避する）。引数は遅いほうの終わりまでの秒数で、表示は 3 日（259200 秒）引いた残りになる。
 
 ```sh
 left() { python3 -c "
@@ -789,13 +793,14 @@ p=os.path.expanduser('~/.claude/statusline-usage-cache.json'); j=json.load(open(
 now=int(time.time())
 j['anthropic']={'lastSuccessAt':now,'lastAttemptAt':now,'status':'ok','cooldownUntil':None,'failures':0,'loginExpiresAt':now+int(sys.argv[1])}
 json.dump(j,open(p,'w'))" "$1"; echo "$IN" | node statusline.cjs | sed 's/\x1b\[[0-9;]*m//g' | sed -n 4p; }
-left 518400   # 残り 6 日 → 何も出ない
-left 388800   # ログイン残り 4日（黄）
-left 72000    # ログイン残り 20時間（赤）
+left 777600   # 早ければ 6 日後 → 何も出ない
+left 648000   # ログイン残り 4日（黄）
+left 331200   # ログイン残り 20時間（赤）
+left 72000    # ログイン残り わずか（赤）
 cp /tmp/cache.bak "$C"
 ```
 
-必ず通すパターン: ㉒残りがしきい値より長い（出ない）㉓しきい値以内（黄）㉔1 日未満（赤）
+必ず通すパターン: ㉒残りがしきい値より長い（出ない）㉓しきい値以内（黄）㉔1 日未満・3 日の幅の中（赤）
 ㉕期限切れ（予告は消え、古さの理由が「ログイン期限切れ」になる）㉖`loginExpiresAt` の無いキャッシュ・`null`
 （変更前と同じ表示）㉗フェッチャが成功・期限切れ・429・応答形式の変化のどの経路でも `loginExpiresAt` を書く。
 
