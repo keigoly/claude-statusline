@@ -280,6 +280,39 @@ Codex の枠と残額は、ログインした機械と API キーを置いた機
 
 **`origin` に入った変更が、確認なしでそのまま動くようになります。** 自分で管理している repo（fork を含む）を `origin` にしているときだけ有効にしてください。
 
+### 12.（任意）ログインの更新を、承認 1 回で済ませる（macOS）
+
+Claude Code のログインは約 30 日で切れ、使っても延びません。更新にはブラウザでの承認が必ず要るので、全部を自動にはできません。
+`integrations/login-renew` は、承認のほかを引き受けます。終わりが近づくと手元の Mac に確認の窓が出て、
+「承認ページを開く」を押すとブラウザに Claude のページが開きます。そこで承認すれば終わりです。
+**ssh でつながる別の Mac のログインも、手元のブラウザで承認できます**（その Mac の画面を操作する必要はありません）。
+
+対象を `~/.claude/login-renew/config.json` に書きます。`ssh` を省くと、この Mac です。
+
+```json
+{ "targets": [{ "name": "この Mac" }, { "name": "Mac mini", "ssh": "user@mac-mini" }] }
+```
+
+```sh
+cd integrations/login-renew
+node login-renew.cjs status             # 機械ごとの、いまのログインの終わり
+node login-renew.cjs install            # 15 分ごとの確認を launchd に登録する（外すときは uninstall）
+node login-renew.cjs renew "Mac mini"   # 確認を待たずに、いま更新する
+```
+
+- 窓が出るのは、早ければ切れる日の 5 日前から、本人が画面の前にいるときだけです。「あとで」を押すと 12 時間おきます
+- どの Mac にも、Claude Code 2.1.318 以降が要ります（それより古いと、終わりの日が分かりません）
+- 別の Mac には、パスワードを聞かれずに ssh で入れて、その Mac の画面にログインしたままになっている必要があります（ログインを保存するキーチェーンが、ssh の中では開かないため）
+- 経過と結果は `~/.claude/login-renew/log.jsonl` に残ります（承認ページの URL やアカウントは書きません）
+
+**更新し忘れたときの控え**も用意できます。`claude setup-token` で作った 1 年もつトークンを、`export CLAUDE_CODE_OAUTH_TOKEN=...` の形で
+`~/.claude_token.env`（権限 600）に置き、`~/.zshrc` に次の 1 行を足すと、ログインが切れるおそれのある間だけ、新しく起こす `claude` がそのトークンで動きます（ssh の中のように、ログインを読めないときも同じです）。
+ふだんから使わないのは、このトークンでは Remote Control と claude.ai のコネクタが使えないためです。
+
+```sh
+source <このリポジトリ>/integrations/login-renew/fallback.zsh
+```
+
 ## 設定
 
 すべて環境変数です。`settings.json` の `env` に書けます。**未設定でも動作し、該当機能が出ないだけです**（fail-open）。
@@ -298,7 +331,7 @@ Codex の枠と残額は、ログインした機械と API キーを置いた機
 | `STATUSLINE_STALE_SEC` | `1800` | この秒数だけ背景取得が成功していなければ「古い」として薄く落とす |
 | `STATUSLINE_CLAUDE_BIN` | 自動検出 | トークン期限切れ時に起動する `claude` のパス。空文字で起動そのものを無効化 |
 | `STATUSLINE_REFRESH_INTERVAL_SEC` | `1800` | `claude -p` を再起動するまでの最短間隔（秒） |
-| `STATUSLINE_LOGIN_WARN_SEC` | `432000` | ログインの期限がこの秒数以内に迫ったら `ログイン残り N日` を出す（既定 5 日） |
+| `STATUSLINE_LOGIN_WARN_SEC` | `432000` | ログインが早ければ切れる時刻まで、この秒数以内になったら `ログイン残り N日` を出す（既定 5 日） |
 | `RUNPOD_API_KEY` | 未設定 | RunPod 残額の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `NOVELAI_API_KEY` | 未設定 | Anlas 残高の表示に必要。`STATUSLINE_ENV_FILE` 経由でも可 |
 | `STATUSLINE_CODEX_BIN` | 自動検出 | `codex` のパス。既定は `~/.local/bin/codex`、`PATH`（cmux のラッパーは飛ばす）、ChatGPT のデスクトップ版に同梱のものの順。空文字で Codex の取得を無効化 |
@@ -453,7 +486,7 @@ Windows では、送り手が PowerShell の小さな下請け（`logo-send-win.
 ## 制約
 
 - **モデル別週間枠とプラン種別は stdin に載りません。** Claude Code が渡す `rate_limits` は `five_hour` / `seven_day` のみです。これらは背景フェッチャが Claude Code 自身の使う**非公開エンドポイント**（`/api/oauth/usage` と `/api/oauth/profile`）から補完しています。**公式にサポートされた経路ではなく、本体の更新で壊れる可能性があります。** 壊れても fail-open で、他の表示は出続けます（値は薄く落ち、経過時間が付きます）。
-- **OAuth トークンのリフレッシュは自前ではしません。** Keychain のトークンが期限切れの間は背景取得を丸ごと見送ります（1 回も叩きません）。Claude Code の対話セッションは更新したトークンを Keychain に書き戻さないため、期限切れを見つけたら `claude -p 'ok' --model haiku` を 1 回だけ起動して本体に書き戻させます（最短 30 分間隔・haiku への極小の 1 往復。`STATUSLINE_CLAUDE_BIN=''` で無効化）。ログインそのものの期限（約 30 日・使っても延びません）は `claude -p` では直せないので、期限の 5 日前から 4 行目に `ログイン残り 3日` と出し、切れたあとは「ログイン期限切れ・claude auth login で復帰」と表示します。読むのは既定の保存先（`~/.claude` 側のログイン）だけです。`CLAUDE_CONFIG_DIR` で設定ディレクトリを分けていたり、`CLAUDE_CODE_OAUTH_TOKEN` で認証していたりしても、書き戻しの `claude -p` にはどちらも渡さず、ユーザー設定も読ませません（その `env` にしか無い値は届きません）。
+- **OAuth トークンのリフレッシュは自前ではしません。** Keychain のトークンが期限切れの間は背景取得を丸ごと見送ります（1 回も叩きません）。Claude Code の対話セッションは更新したトークンを Keychain に書き戻さないため、期限切れを見つけたら `claude -p 'ok' --model haiku` を 1 回だけ起動して本体に書き戻させます（最短 30 分間隔・haiku への極小の 1 往復。`STATUSLINE_CLAUDE_BIN=''` で無効化）。ログインそのものの期限（約 30 日・使っても延びません）は `claude -p` では直せないので、早ければ切れる時刻の 5 日前から 4 行目に `ログイン残り 3日` と出し、切れたあとは「ログイン期限切れ・claude auth login で復帰」と表示します。Claude Code は終わりを 3 日の幅でしか示さないので、残りは早いほうまでを数え、幅に入ったら `ログイン残り わずか` とします。読むのは既定の保存先（`~/.claude` 側のログイン）だけです。`CLAUDE_CONFIG_DIR` で設定ディレクトリを分けていたり、`CLAUDE_CODE_OAUTH_TOKEN` で認証していたりしても、書き戻しの `claude -p` にはどちらも渡さず、ユーザー設定も読ませません（その `env` にしか無い値は届きません）。
 - **再描画はアイドル約 1fps・アクティブ約 3fps が上限**です（`refreshInterval` は整数秒のみ）。滑らかなアニメーションは構造的に実現できないため、配色は静的グラデーションを採用しています。
 - **truecolor 非対応の端末では色が近似表示**になります。
 - **Codex の枠は、Codex CLI の `app-server` の応答に頼っています。** CLI の説明で「experimental」とされている機能なので、更新で形が変わると「応答形式の変化」と出るか、経過時間だけが付いて、値は最後に取れたまま薄く落ちます。

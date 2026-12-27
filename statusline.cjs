@@ -279,6 +279,10 @@ const STALE_REASON = {
 // 切れてから知らせるのでは遅いので、切れる前から出す。期限はフェッチャがキャッシュへ写した値
 // （anthropic.loginExpiresAt・epoch 秒）で、無い（旧キャッシュ・資格情報に期限が無い）ときは何も出さない。
 const LOGIN_WARN_SEC = Number(process.env.STATUSLINE_LOGIN_WARN_SEC) || 432000;
+// 本体は終わりを 3 日の幅で示し（`claude auth status --text` の `Sign-in ends: between A and B`）、早いほうより前に
+// ログインし直すよう案内している。キャッシュにあるのは遅いほう（B）なので、残りは A までを数える。
+// 2026-12-27、「残り 4日」と出ている機械が、早ければ 2 日足らずで切れるところだった。
+const LOGIN_SPREAD_SEC = 259200;
 
 // 最後に Anthropic の取得が成功してからの経過秒。旧形式キャッシュ（anthropic 無し）は
 // fetchedAt が成功時のみ更新される値なのでそのまま使える。判定材料が無ければ null。
@@ -978,12 +982,13 @@ function render(data) {
   if (usage && Array.isArray(usage.scoped)) {
     for (const b of usage.scoped) { const s = renderScoped(b, stale); if (s) seg4.push(s); }
   }
-  // ログインの期限が近い（残り LOGIN_WARN_SEC 以内）なら残りを出す。1 日を切ったら赤。
-  // 切れたあとは下の古さの表示（ログイン期限切れ）が引き継ぐ。
+  // ログインの期限が近い（残り LOGIN_WARN_SEC 以内）なら残りを出す。1 日を切ったら赤。いつ切れてもおかしくない
+  // 3 日の幅に入ったら「わずか」。切れたあとは下の古さの表示（ログイン期限切れ）が引き継ぐ。
   const an = usage && usage.anthropic;
-  const loginLeft = an && typeof an.loginExpiresAt === 'number' ? an.loginExpiresAt - Math.floor(Date.now() / 1000) : null;
-  if (loginLeft != null && loginLeft > 0 && loginLeft <= LOGIN_WARN_SEC) {
-    seg4.push(`ログイン残り ${paint(fmtAge(loginLeft), loginLeft < 86400 ? C.red : C.yellow)}`);
+  const loginEnd = an && typeof an.loginExpiresAt === 'number' ? an.loginExpiresAt - Math.floor(Date.now() / 1000) : 0;
+  const loginLeft = loginEnd - LOGIN_SPREAD_SEC;
+  if (loginEnd > 0 && loginLeft <= LOGIN_WARN_SEC) {
+    seg4.push(`ログイン残り ${paint(loginLeft > 0 ? fmtAge(loginLeft) : 'わずか', loginLeft < 86400 ? C.red : C.yellow)}`);
   }
   // ここまでが Anthropic 由来。古ければ経過時間を赤で添える（貼り付く失敗だけ理由も出す）。
   if (stale) {
