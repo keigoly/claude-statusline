@@ -229,6 +229,11 @@ async function fetchRunPod() {
  * 2026-10-03、付与分を使い切って 0 になると、購入分が残っていても付与分だけを見て「Anlas 0」と出ていた。
  * 合計は描画側で出す（購入分の無い旧キャッシュでも従来どおり描けるように、`anlas` の意味は変えない）。
  *
+ * `usage.percent` は、Opus に付く V5 の無料枠の**残り**（%。使った割合ではない）。作ると減り、時間がたつと戻る。
+ * 0 のまま V5 で作ると、買い足した枠（`usage.purchasedPercent`）が無ければ Anlas が減る。
+ * API 仕様では `isNegative` が true のあいだは使えないので、0 として扱う。
+ * ほかのプランには無料枠が無いので、Opus（tier 3）のときだけ載せる（2027-01-02）。
+ *
  * **UA が要る** — DNS/CDN/TLS 終端がすべて Cloudflare のため、既定 UA だと弾かれる。
  * 失敗時は null（呼び出し側が既存キャッシュを保つ）。
  */
@@ -249,9 +254,11 @@ async function fetchNovelAI() {
     const left = j && j.trainingStepsLeft;
     const anlas = left && left.fixedTrainingStepsLeft;
     if (typeof anlas !== 'number') return null;
+    const free = j.tier === 3 && j.usage && typeof j.usage.percent === 'number' ? j.usage : null;
     return {
       anlas,
       purchased: typeof left.purchasedTrainingSteps === 'number' ? left.purchasedTrainingSteps : 0,
+      freePercent: free ? (free.isNegative ? 0 : free.percent) : null,
       tier: typeof j.tier === 'number' ? j.tier : null,
       active: !!j.active,
       expiresAt: typeof j.expiresAt === 'number' ? j.expiresAt : null,

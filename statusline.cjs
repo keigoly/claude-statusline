@@ -13,7 +13,7 @@
  *        Codex の枠。Codex CLI の背景取得。Codex CLI が無い・一度も取れていなければ行ごと出ない
  *   6) [Antigravity] AG プラン │ グループごとの 5h・7d 使用率 ([reset] リセット) [[stale] 経過時間]
  *        agy usage の背景取得。agy が無い・一度も取れていなければ行ごと出ない
- *   7) [wallet] OR/RP/Anlas 残額 [[stale] 経過時間]（2026-12-11 に 4 行目から移した）
+ *   7) [wallet] OR/RP/Anlas 残額 [[stale] 経過時間]（2026-12-11 に 4 行目から移した）。Anlas には Opus の無料枠の残り % を添える
  *   8) [pr] PR #番号
  *   4〜6 行目の先頭は、Ghostty か Orca でロゴの PNG が置いてあればロゴ画像、無ければ Nerd Font の記号。
  *   5・7 行目の値とロゴは、STATUSLINE_SHARE_DIR があれば、ほかの機械が置いたものも使う。
@@ -1051,6 +1051,11 @@ function render(data) {
     } else {
       label = `Anlas ${paint(String(total), anlasColor(total))}`;
       if (nai.anlas <= 0 && purchased > 0) label += paint('(購入分)', C.yellow);
+      // Opus の V5 無料枠。ほかの行の % は使用率で向きが逆なので「残り」と書き、色は使った割合に直して決める。
+      if (isNum(nai.freePercent)) {
+        const free = Math.round(nai.freePercent);
+        label += ` (無料枠 残り${paint(free + '%', barColor(100 - free))})`;
+      }
     }
     seg6.push(fade(nai, label));
   }
