@@ -356,6 +356,7 @@ API キーやゲートウェイで動くセッションも区別していない�
 | 外注先モデル名 | 藤色 `#A78BFA`。**自前モデルの sheen とは意図的に別系統**にして「外部へ出ている」ことを一目で分かるようにしている |
 | OpenRouter / RunPod 残額 | `balanceColor()`。**使用率ではなく残額の絶対値**（$15 / $10 / $5）。上限 $50 の 30% 残と $5 の 30% 残では意味が違うため |
 | Anlas 残高 | `anlasColor()`。USD ではないので `balanceColor()` とは別のしきい値（500 / 1000 / 2000）。値は月の付与分 `fixedTrainingStepsLeft` と購入分 `purchasedTrainingSteps` の合計。付与分だけを出していた頃は、付与分を使い切ると購入分が残っていても「Anlas 0」と出た（2026-10-03） |
+| Anlas の無料枠 | `barColor(100 - 残り)`。枠なので、残額のしきい値ではなくほかの枠と同じ使用率のしきい値にそろえる |
 | 古くなった値 | dim。金や sheen を残すと「今の値」に見えて凍結に気づけない（`STALE_SEC`） |
 
 ## 外注経路の読み取り (`readRoute()`)
@@ -406,6 +407,23 @@ Anthropic 側と OpenRouter 側は**独立に取得**する。片方が落ちて
 
 取れなかったときは前回の値を残すので、古くなったら（`STALE_SEC`）色を捨てて薄く落とし、行の最後に経過時間を添える
 （2026-12-27）。それまでは何日前の残額でも今の値と同じ見た目だった。
+
+### Anlas の無料枠 (2027-01-02)
+
+Opus の無料生成のうち、V5 にだけ上限がある。残りは、Anlas と同じ `GET /user/subscription` の応答の `usage` に入っているので、
+通信は増えない。キャッシュには `novelai.freePercent` として足した（既存の項目は変えない）。
+
+| 応答の項目 | 意味（API 仕様 `usagelimit.Status`） | 扱い |
+| --- | --- | --- |
+| `percent` | 0〜100（おまけが付くと 100 超）。**残り** | `freePercent` へ写す |
+| `isNegative` | true のあいだは使えない | `freePercent` を 0 にする |
+| `purchasedPercent` | 買い足した枠（0〜400）。通常の枠が尽きてから使われる | 無料ではないので出さない |
+| `timeUntilNextPercent` | 次の 1% が戻るまでの秒数 | 使わない |
+
+- **向きは「残り」。** `timeUntilNextPercent` の説明（戻ると 1% 増える）と、実物（V5 で作っている間に下がり、そのあいだ Anlas は減らない）で確かめた。
+  ほかの行の % は使用率なので、数字だけを並べると逆に読める。表示に「残り」を付けるのはこのため
+- 載せるのは Opus（`tier` が 3）のときだけ。ほかのプランには無料枠が無く、「残り 0%」と出すと使い切ったように見える
+- `freePercent` の無いキャッシュ（前の版・前の版の機械から借りた値）では括弧を出さない。表示は前の版と同じ
 
 ## 機械の間の共有 (`STATUSLINE_SHARE_DIR`・2026-12-27)
 
@@ -672,7 +690,7 @@ macOS と同じく一時フォルダにあり、Orca の制限（作業フォル
 描いた図で、文字や色が実際の出力と食い違うことがあった）。
 
 1. 一時的な HOME に、架空の値のキャッシュ（`Max` / 5h 12% / 7d 31% / `Fable 2%`、Antigravity は
-   Gemini 5h 24%・7d 41%、Codex は `Plus`・5h 8%・7d 15%、残額は `OR $32.5` / `RP $12.3` / `Anlas 2400`）と、`~/src/my-project`（ブランチ `main`）
+   Gemini 5h 24%・7d 41%、Codex は `Plus`・5h 8%・7d 15%、残額は `OR $32.5` / `RP $12.3` / `Anlas 2400 (無料枠 残り72%)`）と、`~/src/my-project`（ブランチ `main`）
    の git リポジトリを作る。外注の矢印用に `GLM 5.2 · Novita` の event を 1 行置く
 2. 時刻の表示が毎回同じになるよう、`Date` を固定する小さなスクリプトを `node -r` で先に読み込んで描く。
    `STATUSLINE_LOGOS=off`（ロゴは 5 で HTML 側に入れる）・`STATUSLINE_USAGE_TTL_SEC` を大きくして背景取得を起こさない
@@ -909,6 +927,28 @@ g STATUSLINE_CODEX_BIN=/nonexistent                    # ④ not_installed
 printf '#!/bin/sh\nexit 2\n' > $S/die; chmod +x $S/die; g STATUSLINE_CODEX_BIN=$S/die   # ⑤ error（応答の前に終わる）
 rm $H/.claude/statusline-usage-cache.json; g STATUSLINE_CODEX_BIN=   # ⑥ 前回値なしの not_installed → null
 ```
+
+### Anlas の無料枠（一時的な HOME と、差し替えた `fetch` で）
+
+```sh
+H=$(mktemp -d); mkdir -p $H/.claude
+cat > $H/fake.cjs <<'EOF'
+globalThis.fetch = async (u) => String(u).endsWith('/user/subscription')
+  ? new Response(process.env.NAI, { status: 200 }) : new Response('', { status: 404 });
+EOF
+n() { env -u STATUSLINE_ENV_FILE -u STATUSLINE_SHARE_DIR -u STATUSLINE_SELF_UPDATE HOME=$H NOVELAI_API_KEY=x STATUSLINE_KEYCHAIN_SERVICE=none STATUSLINE_CLAUDE_BIN= \
+        STATUSLINE_AGY_BIN= STATUSLINE_CODEX_BIN= NAI="{\"tier\":$1,\"active\":true,\"trainingStepsLeft\":{\"fixedTrainingStepsLeft\":2000,\"purchasedTrainingSteps\":400}$2}" \
+        node --require $H/fake.cjs usage-fetch.cjs
+      echo '{}' | env -u STATUSLINE_SHARE_DIR HOME=$H node statusline.cjs | sed 's/\x1b\[[0-9;]*m//g' | tail -1; }
+n 3 ',"usage":{"percent":72,"isNegative":false}'   # ① Anlas 2400 (無料枠 残り72%)
+n 3 ',"usage":{"percent":3,"isNegative":true}'     # ② 残り0%
+n 2 ',"usage":{"percent":0,"isNegative":false}'    # ③ Opus でない → 括弧なし
+n 3 ''                                             # ④ usage の無い応答 → 括弧なし
+```
+
+ほかに通すパターン: 100% を超える値、付与分が 0 で「(購入分)」と並ぶとき、契約切れ（括弧なし）、取得の失敗（前回の値が残る）、
+45 分前の値（括弧ごと薄く落ちる）、しきい値の境（残り 70・69・40・39・10・9%）、数でない `freePercent`（括弧なし・落ちない）、
+`freePercent` の無いキャッシュ（前の版と 1 バイトも違わない）。
 
 ### 機械の間の共有（一時的な HOME と共有フォルダで）
 
